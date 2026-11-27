@@ -81,6 +81,7 @@ private:
 		bool stream_chunked = true;
 		bool sent_continue = false;
 		uint64_t last_activity_usec = 0;
+		uint64_t request_start_usec = 0; // First byte of the request being read; 0 when none is in progress.
 	};
 
 	Ref<TCPServer> server;
@@ -88,10 +89,11 @@ private:
 	int next_connection_id = 1;
 	List<HTTPLiteRequest> requests;
 	Vector<int> closed_connections;
-	uint64_t idle_timeout_usec = 60 * 1000000ULL;
-	uint64_t read_timeout_usec = 30 * 1000000ULL;
+	uint64_t idle_timeout_usec = 60 * 1000000ULL; // Keep-alive connection with no request in progress.
+	uint64_t read_timeout_usec = 10 * 1000000ULL; // Whole request (headers and body), from its first byte.
 
 	void _accept_connections();
+	bool _evict_oldest_idle();
 	bool _poll_connection(Connection &p_conn, uint64_t p_now);
 	void _try_parse(Connection &p_conn);
 	void _queue(Connection &p_conn, const uint8_t *p_data, int p_size);
@@ -108,6 +110,8 @@ public:
 	void stop();
 	bool is_listening() const;
 	int get_port() const;
+	// p_idle_usec: how long a connection may wait between requests. p_read_usec: how long a request may take to
+	// arrive, measured from its first byte (trickling bytes does not extend it).
 	void set_timeouts(uint64_t p_idle_usec, uint64_t p_read_usec);
 
 	// Accepts connections, reads requests and writes pending output until p_budget_usec is spent.

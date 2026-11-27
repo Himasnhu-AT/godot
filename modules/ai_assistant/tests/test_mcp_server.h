@@ -36,6 +36,7 @@
 #include "../mcp/mcp_protocol.h"
 #include "../mcp/mcp_server.h"
 #include "../mcp/mcp_stdio_bridge.h"
+#include "../net/http_server_lite.h"
 #include "support/mcp_test_client.h"
 
 #include "core/io/file_access.h"
@@ -484,6 +485,88 @@ TEST_CASE("[AI][MCPStdioBridge] Matching project or no project path finds the ed
 	CHECK(by_path.port == 6571);
 	CHECK(found_any);
 	CHECK(any.port == 6571);
+}
+
+// Connects a raw TCP client to p_server, polling the server until it has accepted the connection.
+static Ref<StreamPeerTCP> connect_raw(HTTPServerLite &p_server) {
+	Ref<StreamPeerTCP> peer;
+	peer.instantiate();
+	const int before = p_server.get_connection_count();
+	peer->connect_to_host(IPAddress("127.0.0.1"), p_server.get_port());
+	const uint64_t deadline = OS::get_singleton()->get_ticks_msec() + 3000;
+	while (OS::get_singleton()->get_ticks_msec() < deadline) {
+		peer->poll();
+		p_server.poll(10000);
+		if (peer->get_status() == StreamPeerTCP::STATUS_CONNECTED && p_server.get_connection_count() > before) {
+			break;
+		}
+		OS::get_singleton()->delay_usec(1000);
+	}
+	return peer;
+}
+
+TEST_CASE("[AI][HTTPServerLite] Connection trickling a request is closed at the read deadline") {
+	// Arrange
+	HTTPServerLite server;
+	REQUIRE(server.listen(0) == OK);
+	server.set_timeouts(60 * 1000000ULL, 300000); // Whole request within 300 ms.
+	Ref<StreamPeerTCP> peer = connect_raw(server);
+	REQUIRE(peer->get_status() == StreamPeerTCP::STATUS_CONNECTED);
+	const CharString request = String("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").utf8();
+
+	// Act: one byte every 10 ms for up to 1.5 s, never finishing the headers.
+	bool closed = false;
+	uint64_t closed_after_ms = 0;
+	const uint64_t start = OS::get_singleton()->get_ticks_msec();
+	for (int i = 0; i < request.length() && !closed; i++) {
+		int sent = 0;
+		peer->put_partial_data((const uint8_t *)request.get_data() + i, 1, sent);
+		OS::get_singleton()->delay_usec(10000);
+		server.poll(10000);
+		closed = server.get_connection_count() == 0;
+		closed_after_ms = OS::get_singleton()->get_ticks_msec() - start;
+	}
+
+	// Assert
+	CHECK(closed);
+	CHECK(closed_after_ms < 1000);
+	CHECK(server.take_closed_connections().size() == 1);
+}
+
+TEST_CASE("[AI][HTTPServerLite] With every slot taken a new request evicts the oldest idle connection") {
+	// Arrange
+	HTTPServerLite server;
+	REQUIRE(server.listen(0) == OK);
+	Vector<Ref<StreamPeerTCP>> idle;
+	for (int i = 0; i < HTTPServerLite::MAX_CONNECTIONS; i++) {
+		idle.push_back(connect_raw(server));
+	}
+	REQUIRE(server.get_connection_count() == HTTPServerLite::MAX_CONNECTIONS);
+	Ref<StreamPeerTCP> peer;
+	peer.instantiate();
+	peer->connect_to_host(IPAddress("127.0.0.1"), server.get_port());
+	const CharString request = String("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").utf8();
+
+	// Act
+	bool sent_request = false;
+	const uint64_t deadline = OS::get_singleton()->get_ticks_msec() + 3000;
+	while (!server.has_request() && OS::get_singleton()->get_ticks_msec() < deadline) {
+		peer->poll();
+		if (!sent_request && peer->get_status() == StreamPeerTCP::STATUS_CONNECTED) {
+			int sent = 0;
+			peer->put_partial_data((const uint8_t *)request.get_data(), request.length(), sent);
+			sent_request = true;
+		}
+		server.poll(10000);
+		OS::get_singleton()->delay_usec(1000);
+	}
+	const Vector<int> closed = server.take_closed_connections();
+
+	// Assert
+	CHECK(server.has_request());
+	CHECK(server.get_connection_count() == HTTPServerLite::MAX_CONNECTIONS);
+	CHECK(closed.size() == 1);
+	CHECK((closed.size() == 1 && closed[0] == 1)); // The first, oldest connection.
 }
 
 TEST_CASE("[AI][MCPStdioBridge] URL parsing accepts http URLs only") {
