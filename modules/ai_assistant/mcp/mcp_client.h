@@ -71,11 +71,19 @@ public:
 	virtual ~MCPTransport() {}
 };
 
+struct MCPStdioProcess;
+
 // Spawns the server with OS::execute_with_pipe() and exchanges newline-delimited JSON on stdin/stdout.
+// On Unix the server runs through /usr/bin/env, which sets its environment: the configured "env" variables and a
+// wider PATH, without the editor's provider API keys (unless "env" lists them). The editor's own environment is
+// never modified. close() does not wait: the I/O thread closes stdin, then stops the process in the background.
 class MCPStdioTransport : public MCPTransport {
 public:
 	static constexpr int MAX_LOG_CHARS = 16384;
 	static constexpr int MAX_LINE_BYTES = 64 * 1024 * 1024;
+	// After close(): how long the server may take to exit on stdin EOF, then on SIGTERM, before SIGKILL.
+	static constexpr uint64_t EXIT_GRACE_USEC = 300000;
+	static constexpr uint64_t TERM_GRACE_USEC = 300000;
 
 private:
 	String command;
@@ -84,33 +92,14 @@ private:
 
 	String error;
 	String resolved_path;
-	Ref<FileAccess> io;
-	Ref<FileAccess> err_pipe;
 	ProcessID pid = 0;
-	bool process_started = false;
 	bool alive = false;
 	int exit_code = 0;
 	uint64_t next_exit_check_usec = 0;
+	MCPStdioProcess *process = nullptr; // Pipes, I/O thread and queues; handed to the shutdown list by close().
+	String final_log; // The log once the process is released.
 
-	Thread thread;
-	SafeFlag stop_requested;
-	mutable Mutex mutex;
-	// Shared with the I/O thread (guarded by mutex).
-	List<CharString> outgoing;
-	int outgoing_offset = 0;
-	LocalVector<String> incoming_lines;
-	String log;
-	bool line_overflow = false;
-	// I/O thread only.
-	LocalVector<uint8_t> line_buffer;
-
-	static void _thread_func(void *p_userdata);
-	bool _pump(); // I/O thread: one round of writes and reads. Returns true if anything happened.
-	void _drain_reads();
-	void _append_log_locked(const String &p_text);
-	void _on_stdout_bytes(const uint8_t *p_data, int p_size);
-	void _stop_thread();
-	void _end_process();
+	Error _spawn(Dictionary &r_info);
 
 public:
 	virtual Error open() override;
@@ -121,6 +110,11 @@ public:
 	virtual String get_error() const override { return error; }
 	virtual String get_kind() const override { return "stdio"; }
 	virtual String get_log() const override;
+
+	// Provider API key variables of the editor that servers only get when their "env" config sets them.
+	static Vector<String> get_provider_key_vars();
+	// Waits until every closed server process has stopped (bounded by the grace periods). Main thread; editor exit.
+	static void finish_shutdowns();
 
 	String get_resolved_path() const { return resolved_path; }
 	ProcessID get_pid() const { return pid; }
@@ -242,6 +236,7 @@ private:
 	void _complete(int64_t p_id, const PendingRequest &p_request, const Dictionary &p_response);
 	void _request_tools(const String &p_cursor);
 	void _refresh_tools();
+	void _tools_list_ended();
 	void _fail(const String &p_error);
 	void _close_transport();
 	void _fail_pending(const String &p_error);
