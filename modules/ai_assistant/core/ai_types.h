@@ -45,6 +45,7 @@ enum class AIRisk {
 	WRITE_FS, // Writes files in the project (not undoable through the editor).
 	EXECUTE, // Runs code or external processes (play the game, remote MCP tools).
 	DESTRUCTIVE, // Deletes data.
+	RUNTIME, // Affects only the running game session (input, live properties), nothing persistent.
 };
 
 enum class AIApprovalMode {

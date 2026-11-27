@@ -42,6 +42,8 @@ const char *ai_risk_to_string(AIRisk p_risk) {
 			return "execute";
 		case AIRisk::DESTRUCTIVE:
 			return "destructive";
+		case AIRisk::RUNTIME:
+			return "runtime";
 	}
 	return "unknown";
 }

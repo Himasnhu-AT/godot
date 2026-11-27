@@ -38,7 +38,8 @@ AIApprovalDecision AIApprovalPolicy::decide(AIApprovalMode p_mode, AIRisk p_risk
 		case AIApprovalMode::ASK_ALWAYS:
 			return AIApprovalDecision::ASK;
 		case AIApprovalMode::AUTO_UNDOABLE:
-			return p_risk == AIRisk::EDIT_UNDOABLE ? AIApprovalDecision::ALLOW : AIApprovalDecision::ASK;
+			// RUNTIME changes vanish with the game session, like an undoable edit.
+			return (p_risk == AIRisk::EDIT_UNDOABLE || p_risk == AIRisk::RUNTIME) ? AIApprovalDecision::ALLOW : AIApprovalDecision::ASK;
 		case AIApprovalMode::AUTO_EXCEPT_DESTRUCTIVE:
 			return p_risk == AIRisk::DESTRUCTIVE ? AIApprovalDecision::ASK : AIApprovalDecision::ALLOW;
 	}
