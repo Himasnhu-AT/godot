@@ -1,0 +1,192 @@
+name: 🤖 Fork CI
+# CI for the Himasnhu-AT/godot fork. It replaces upstream's runner.yml matrix (disabled on the fork, see
+# misc/fork/README.md) with one Linux and one macOS editor build, the full unit test suite, the AI module
+# tests and the class reference check. Upstream workflow files are kept untouched so upstream merges stay
+# conflict-free.
+on:
+  push:
+    branches:
+      - master
+      - "ai/**"
+      - "sync/**"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}|${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Global Settings
+env:
+  SCONS_FLAGS: >-
+    dev_mode=yes
+    dev_build=yes
+    tests=yes
+    module_text_server_fb_enabled=yes
+
+jobs:
+  # First stage: static checks only, fast, and they gate the builds.
+
+  static-checks:
+    name: 📊 Static checks
+    if: github.repository == 'Himasnhu-AT/godot'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      sources-changed: ${{ steps.changed-files.outputs.sources_any_changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Treeless clone, see static_checks.yml.
+          filter: tree:0
+
+      # This needs to happen before Python and npm execution; it must happen before any extra files are written.
+      - name: .gitignore checks (gitignore_check.sh)
+        run: |
+          bash ./misc/scripts/gitignore_check.sh
+
+      - name: Get changed files
+        id: changed-files
+        uses: tj-actions/changed-files@v47
+        with:
+          safe_output: false # Only the boolean outputs are used.
+          skip_initial_fetch: true
+          files_yaml_from_source_file: .github/changed_files.yml
+
+      - name: Style checks via prek
+        uses: j178/prek-action@v3.0.0
+        env:
+          FROM_REF: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha
+            || github.event.before != '0000000000000000000000000000000000000000' && github.event.before
+            || 'HEAD~1' }}
+        with:
+          extra-args: --from-ref ${{ env.FROM_REF }}
+
+  # Second stage: editor builds and tests.
+
+  linux-editor:
+    name: 🐧 Linux editor (dev_build, tests, docs)
+    needs: static-checks
+    if: github.repository == 'Himasnhu-AT/godot' && (needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request')
+    # Same runner as linux_builds.yml.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BIN: ./bin/godot.linuxbsd.editor.dev.x86_64
+      CACHE_NAME: fork-linux-editor-dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install libwayland-bin
+
+      - name: Free disk space on runner
+        run: |
+          echo "Disk usage before:" && df -h
+          sudo rm -rf /usr/local/lib/android
+          echo "Disk usage after:" && df -h
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ${{ env.CACHE_NAME }}
+        continue-on-error: true
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Download pre-built AccessKit
+        shell: sh
+        id: accesskit-sdk
+        run: |
+          if python ./misc/scripts/install_accesskit.py; then
+            echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::AccessKit SDK installation failed, building without AccessKit support."
+            echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compilation
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }}
+          platform: linuxbsd
+          target: editor
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ${{ env.CACHE_NAME }}
+        continue-on-error: true
+
+      - name: AI module tests
+        run: |
+          "$BIN" --version
+          "$BIN" --headless --test --test-case="*[AI]*" --force-colors
+
+      - name: Unit tests (full suite)
+        run: |
+          "$BIN" --headless --test --force-colors
+
+      # Check class reference
+      - name: Check for class reference updates
+        run: |
+          echo "Running --doctool to see if this changes the public API without updating the documentation."
+          echo -e "If a diff is shown, it means that your code/doc changes are incomplete and you should update the class reference with --doctool.\n\n"
+          "$BIN" --doctool --headless > /dev/null 2>&1 || true
+          git diff --color --exit-code -- doc/ modules/ && ! git ls-files --others --exclude-standard | sed -e 's/^/New doc file missing in PR: /' | grep 'xml$'
+
+  macos-editor:
+    name: 🍎 macOS editor (dev_build, AI tests)
+    needs: static-checks
+    if: github.repository == 'Himasnhu-AT/godot' && (needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request')
+    # Same runner as macos_builds.yml (Apple Silicon). Only arm64 is built, so the binary runs on the runner.
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      BIN: ./bin/godot.macos.editor.dev.arm64
+      CACHE_NAME: fork-macos-editor-dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ${{ env.CACHE_NAME }}
+        continue-on-error: true
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      # Vulkan (MoltenVK), ANGLE and AccessKit SDKs are skipped to keep the job short; Metal is the
+      # default renderer backend on macOS and the AI module does not depend on them.
+      - name: Compilation (arm64)
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }} arch=arm64 vulkan=no angle=no accesskit=no
+          platform: macos
+          target: editor
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ${{ env.CACHE_NAME }}
+        continue-on-error: true
+
+      - name: AI module tests
+        run: |
+          "$BIN" --version
+          "$BIN" --test --test-case="*[AI]*" --force-colors
