@@ -54,7 +54,8 @@ public:
 	static bool is_pid_alive(int p_pid);
 	// Live entries (fresh heartbeat, running pid), newest first.
 	static Vector<Dictionary> list_live_instances(int64_t p_max_age_sec = STALE_AFTER_SEC);
-	// The live instance for p_project_path, else the newest live instance, else an empty Dictionary.
+	// The live instance for p_project_path (empty Dictionary when none has it open). With an empty path, the newest
+	// live instance.
 	static Dictionary find_best_instance(const String &p_project_path);
 
 	// This process's entry.

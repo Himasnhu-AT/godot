@@ -154,14 +154,15 @@ Dictionary AIInstanceRegistry::find_best_instance(const String &p_project_path) 
 		return Dictionary();
 	}
 	const String want = normalize_project_path(p_project_path);
-	if (!want.is_empty()) {
-		for (const Dictionary &d : live) {
-			if (normalize_project_path(d.get("projectPath", "")) == want) {
-				return d;
-			}
+	if (want.is_empty()) {
+		return live[0];
+	}
+	for (const Dictionary &d : live) {
+		if (normalize_project_path(d.get("projectPath", "")) == want) {
+			return d;
 		}
 	}
-	return live[0];
+	return Dictionary(); // Never another project's editor.
 }
 
 Error AIInstanceRegistry::register_self(int p_port, const String &p_token, const String &p_url) {

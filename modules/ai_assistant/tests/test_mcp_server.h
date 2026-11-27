@@ -434,6 +434,58 @@ TEST_CASE("[AI][MCPServer] Token is reused after a restart so saved client confi
 	CHECK(after_rotation_restart == rotated);
 }
 
+// Writes a live instance entry (this process's pid, fresh heartbeat) for p_project_path.
+static void write_instance_entry(const String &p_file, const String &p_project_path, int p_port) {
+	Dictionary entry;
+	entry["schemaVersion"] = 1;
+	entry["pid"] = OS::get_singleton()->get_process_id();
+	entry["port"] = p_port;
+	entry["token"] = "test-token";
+	entry["url"] = vformat("http://127.0.0.1:%d/mcp", p_port);
+	entry["projectPath"] = p_project_path;
+	entry["projectName"] = "A";
+	entry["startedUnix"] = (int64_t)OS::get_singleton()->get_unix_time();
+	entry["heartbeatUnix"] = (int64_t)OS::get_singleton()->get_unix_time();
+	Ref<FileAccess> fa = FileAccess::open(AIInstanceRegistry::get_instances_dir().path_join(p_file), FileAccess::WRITE);
+	fa->store_string(JSON::stringify(entry));
+}
+
+TEST_CASE("[AI][MCPStdioBridge] Project with no editor open finds no target and the error names the project") {
+	// Arrange
+	MCPTestDataDir data_dir;
+	write_instance_entry("a.json", "/tmp/godot_ai_project_a", 6571);
+	MCPStdioBridge::Target target;
+	String error;
+
+	// Act
+	const Dictionary best = AIInstanceRegistry::find_best_instance("/tmp/godot_ai_project_b");
+	const bool found = MCPStdioBridge::find_editor_target("/tmp/godot_ai_project_b", target, error);
+
+	// Assert
+	CHECK(best.is_empty());
+	CHECK_FALSE(found);
+	CHECK(error.contains("/tmp/godot_ai_project_b"));
+}
+
+TEST_CASE("[AI][MCPStdioBridge] Matching project or no project path finds the editor") {
+	// Arrange
+	MCPTestDataDir data_dir;
+	write_instance_entry("a.json", "/tmp/godot_ai_project_a", 6571);
+	MCPStdioBridge::Target by_path;
+	MCPStdioBridge::Target any;
+	String error;
+
+	// Act
+	const bool found_by_path = MCPStdioBridge::find_editor_target("/tmp/godot_ai_project_a/", by_path, error);
+	const bool found_any = MCPStdioBridge::find_editor_target(String(), any, error);
+
+	// Assert
+	CHECK(found_by_path);
+	CHECK(by_path.port == 6571);
+	CHECK(found_any);
+	CHECK(any.port == 6571);
+}
+
 TEST_CASE("[AI][MCPStdioBridge] URL parsing accepts http URLs only") {
 	String host;
 	int port = 0;
