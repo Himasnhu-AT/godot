@@ -161,6 +161,7 @@
 #if defined(TOOLS_ENABLED) && defined(MODULE_AI_ASSISTANT_ENABLED)
 #include "modules/ai_assistant/mcp/mcp_server.h"
 #include "modules/ai_assistant/mcp/mcp_stdio_bridge.h"
+#include "modules/ai_assistant/runtime/ai_verify_runner.h"
 #endif // TOOLS_ENABLED && MODULE_AI_ASSISTANT_ENABLED
 
 /* Static members */
@@ -523,6 +524,10 @@ void Main::print_help(const char *p_binary) {
 #ifdef MODULE_AI_ASSISTANT_ENABLED
 	print_help_option("--mcp-port <port>", "Start the editor's MCP server on the specified port (enables it for this session).\n", CLI_OPTION_AVAILABILITY_EDITOR);
 	print_help_option("--mcp-stdio", "Bridge MCP over stdin/stdout to a running editor's MCP server (implies --headless --quiet). Use with --path.\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--ai-verify <probe.gd>", "Run the project off-screen with a probe script (/root/SummerProbe) that writes results.json. Alias: --summer-verify.\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--ai-verify-out <dir>", "Folder for results.json, errors.log, frames and the isolated user:// (default: a temporary folder).\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--ai-verify-max <seconds>", "Time budget of the probe (default 20); the run ends by itself 10 seconds later.\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--ai-verify-user-root <dir>", "Use this folder for user:// instead of <out>/user.\n", CLI_OPTION_AVAILABILITY_EDITOR);
 #endif // MODULE_AI_ASSISTANT_ENABLED
 #endif
 	print_help_option("--quit", "Quit after the first iteration.\n");
@@ -2035,6 +2040,14 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			display_driver = NULL_DISPLAY_DRIVER;
 			quiet_stdout = true;
 			main_args.push_back(arg);
+		} else if (AIVerifyRunner::is_cmdline_flag(arg)) { // --ai-verify* and --summer-verify* (see modules/ai_assistant/runtime).
+			const int used = AIVerifyRunner::parse_cmdline_arg(arg, N ? &N->get() : nullptr);
+			if (used < 0) {
+				goto error;
+			}
+			if (used > 1) {
+				N = N->next();
+			}
 #endif // TOOLS_ENABLED && MODULE_AI_ASSISTANT_ENABLED
 #if defined(TOOLS_ENABLED)
 		} else if (arg == "--dap-port") {
@@ -2272,6 +2285,13 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	if (max_fps >= 0) {
 		Engine::get_singleton()->set_max_fps(max_fps);
 	}
+
+#if defined(TOOLS_ENABLED) && defined(MODULE_AI_ASSISTANT_ENABLED)
+	// Before user:// is created: --ai-verify isolates it and starts recording errors.
+	if (AIVerifyRunner::setup(editor || project_manager || cmdline_tool) != OK) {
+		goto error;
+	}
+#endif // TOOLS_ENABLED && MODULE_AI_ASSISTANT_ENABLED
 
 	// Initialize user data dir.
 	OS::get_singleton()->ensure_user_data_dir();
@@ -2793,6 +2813,18 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			}
 		}
 	}
+
+#if defined(TOOLS_ENABLED) && defined(MODULE_AI_ASSISTANT_ENABLED)
+	if (AIVerifyRunner::is_enabled()) { // An off-screen, unfocused, silent window for --ai-verify.
+		AIVerifyRunner::override_window(window_mode, window_flags, init_custom_pos);
+		init_use_custom_pos = true;
+		init_windowed = true;
+		init_maximized = false;
+		init_fullscreen = false;
+		init_always_on_top = false;
+		audio_driver = NULL_AUDIO_DRIVER;
+	}
+#endif // TOOLS_ENABLED && MODULE_AI_ASSISTANT_ENABLED
 
 	OS::get_singleton()->_allow_hidpi = GLOBAL_DEF("display/window/dpi/allow_hidpi", true);
 	OS::get_singleton()->_allow_layered = GLOBAL_DEF_RST("display/window/per_pixel_transparency/allowed", false);
@@ -4647,6 +4679,9 @@ int Main::start() {
 				}
 				OS::get_singleton()->benchmark_end_measure("Startup", "Load Autoloads");
 			}
+#if defined(TOOLS_ENABLED) && defined(MODULE_AI_ASSISTANT_ENABLED)
+			AIVerifyRunner::start(sml); // Adds the --ai-verify probe after the autoloads, before the main scene.
+#endif // TOOLS_ENABLED && MODULE_AI_ASSISTANT_ENABLED
 		}
 
 #ifdef TOOLS_ENABLED
