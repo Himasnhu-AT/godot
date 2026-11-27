@@ -34,6 +34,8 @@
 #include "../ai_debug_bridge.h"
 #include "ai_function_tool.h"
 
+void ai_append_game_tools(Vector<Ref<AITool>> &r_tools); // game_tools.cpp (live game-play tools).
+
 static Vector<String> registered_tools;
 static AIDebugBridge *debug_bridge = nullptr;
 
@@ -50,6 +52,7 @@ void ai_register_editor_tools() {
 	ai_append_script_tools(tools);
 	ai_append_run_tools(tools);
 	ai_append_view_tools(tools);
+	ai_append_game_tools(tools);
 	for (const Ref<AITool> &tool : tools) {
 		if (registry->register_tool(tool) == OK && !registered_tools.has(tool->get_name())) {
 			registered_tools.push_back(tool->get_name());
