@@ -158,6 +158,11 @@
 #endif // TOOLS_ENABLED && !GDSCRIPT_NO_LSP
 #endif // MODULE_GDSCRIPT_ENABLED
 
+#if defined(TOOLS_ENABLED) && defined(MODULE_AI_ASSISTANT_ENABLED)
+#include "modules/ai_assistant/mcp/mcp_server.h"
+#include "modules/ai_assistant/mcp/mcp_stdio_bridge.h"
+#endif // TOOLS_ENABLED && MODULE_AI_ASSISTANT_ENABLED
+
 /* Static members */
 
 // Singletons
@@ -515,6 +520,10 @@ void Main::print_help(const char *p_binary) {
 #if defined(MODULE_GDSCRIPT_ENABLED) && !defined(GDSCRIPT_NO_LSP)
 	print_help_option("--lsp-port <port>", "Use the specified port for the GDScript Language Server Protocol. Recommended port range [1024, 49151].\n", CLI_OPTION_AVAILABILITY_EDITOR);
 #endif // MODULE_GDSCRIPT_ENABLED && !GDSCRIPT_NO_LSP
+#ifdef MODULE_AI_ASSISTANT_ENABLED
+	print_help_option("--mcp-port <port>", "Start the editor's MCP server on the specified port (enables it for this session).\n", CLI_OPTION_AVAILABILITY_EDITOR);
+	print_help_option("--mcp-stdio", "Bridge MCP over stdin/stdout to a running editor's MCP server (implies --headless --quiet). Use with --path.\n", CLI_OPTION_AVAILABILITY_EDITOR);
+#endif // MODULE_AI_ASSISTANT_ENABLED
 #endif
 	print_help_option("--quit", "Quit after the first iteration.\n");
 	print_help_option("--quit-after <int>", "Quit after the given number of iterations. Set to 0 to disable.\n");
@@ -2011,6 +2020,22 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 				goto error;
 			}
 #endif // TOOLS_ENABLED && MODULE_GDSCRIPT_ENABLED && !GDSCRIPT_NO_LSP
+#if defined(TOOLS_ENABLED) && defined(MODULE_AI_ASSISTANT_ENABLED)
+		} else if (arg == "--mcp-port") {
+			if (N && N->get().is_valid_int() && N->get().to_int() > 0 && N->get().to_int() <= 65535) {
+				MCPServer::port_override = N->get().to_int();
+				N = N->next();
+			} else {
+				OS::get_singleton()->print("Missing or invalid <port> argument for --mcp-port <port> (1-65535).\n");
+				goto error;
+			}
+		} else if (arg == "--mcp-stdio") { // Like `--headless --quiet`, with the MCPStdioBridge main loop (see start()).
+			cmdline_tool = true; // Runs without a main scene and never opens the project manager.
+			audio_driver = NULL_AUDIO_DRIVER;
+			display_driver = NULL_DISPLAY_DRIVER;
+			quiet_stdout = true;
+			main_args.push_back(arg);
+#endif // TOOLS_ENABLED && MODULE_AI_ASSISTANT_ENABLED
 #if defined(TOOLS_ENABLED)
 		} else if (arg == "--dap-port") {
 			if (N) {
@@ -4076,6 +4101,9 @@ int Main::start() {
 	bool export_pack_only = false;
 	bool install_android_build_template = false;
 	bool export_patch = false;
+#ifdef MODULE_AI_ASSISTANT_ENABLED
+	bool mcp_stdio = false;
+#endif
 #ifdef MODULE_GDSCRIPT_ENABLED
 	String gdscript_docs_path;
 #endif
@@ -4115,6 +4143,10 @@ int Main::start() {
 			recovery_mode = true;
 		} else if (E->get() == "--install-android-build-template") {
 			install_android_build_template = true;
+#ifdef MODULE_AI_ASSISTANT_ENABLED
+		} else if (E->get() == "--mcp-stdio") {
+			mcp_stdio = true;
+#endif // MODULE_AI_ASSISTANT_ENABLED
 #endif // TOOLS_ENABLED
 		} else if (E->get() == "--scene") {
 #if defined(OVERRIDE_PATH_ENABLED)
@@ -4406,6 +4438,11 @@ int Main::start() {
 	if (editor) {
 		main_loop = memnew(SceneTree);
 	}
+#if defined(TOOLS_ENABLED) && defined(MODULE_AI_ASSISTANT_ENABLED)
+	if (mcp_stdio) {
+		main_loop = memnew(MCPStdioBridge); // Internal class, so not reachable through --main-loop.
+	}
+#endif
 	if (main_loop_type.is_empty()) {
 		main_loop_type = GLOBAL_GET("application/run/main_loop_type");
 	}
