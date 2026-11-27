@@ -1,8 +1,8 @@
 name: 🤖 Fork CI
 # CI for the Himasnhu-AT/godot fork. It replaces upstream's runner.yml matrix (disabled on the fork, see
-# misc/fork/README.md) with one Linux and one macOS editor build, the full unit test suite, the AI module
-# tests and the class reference check. Upstream workflow files are kept untouched so upstream merges stay
-# conflict-free.
+# misc/fork/README.md) with one macOS editor build (the fork targets macOS for now), the AI module tests,
+# the full unit test suite and the class reference check. Upstream workflow files are kept untouched so
+# upstream merges stay conflict-free. Live provider tests ([AI][Live]) skip here: CI has no API keys.
 on:
   push:
     branches:
@@ -69,85 +69,8 @@ jobs:
 
   # Second stage: editor builds and tests.
 
-  linux-editor:
-    name: 🐧 Linux editor (dev_build, tests, docs)
-    needs: static-checks
-    if: github.repository == 'Himasnhu-AT/godot' && (needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request')
-    # Same runner as linux_builds.yml.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      BIN: ./bin/godot.linuxbsd.editor.dev.x86_64
-      CACHE_NAME: fork-linux-editor-dev
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - name: Setup dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install libwayland-bin
-
-      - name: Free disk space on runner
-        run: |
-          echo "Disk usage before:" && df -h
-          sudo rm -rf /usr/local/lib/android
-          echo "Disk usage after:" && df -h
-
-      - name: Restore Godot build cache
-        uses: ./.github/actions/godot-cache-restore
-        with:
-          cache-name: ${{ env.CACHE_NAME }}
-        continue-on-error: true
-
-      - name: Setup Python and SCons
-        uses: ./.github/actions/godot-deps
-
-      - name: Download pre-built AccessKit
-        shell: sh
-        id: accesskit-sdk
-        run: |
-          if python ./misc/scripts/install_accesskit.py; then
-            echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::AccessKit SDK installation failed, building without AccessKit support."
-            echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Compilation
-        uses: ./.github/actions/godot-build
-        with:
-          scons-flags: ${{ env.SCONS_FLAGS }} accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }}
-          platform: linuxbsd
-          target: editor
-
-      - name: Save Godot build cache
-        uses: ./.github/actions/godot-cache-save
-        with:
-          cache-name: ${{ env.CACHE_NAME }}
-        continue-on-error: true
-
-      - name: AI module tests
-        run: |
-          "$BIN" --version
-          "$BIN" --headless --test --test-case="*[AI]*" --force-colors
-
-      - name: Unit tests (full suite)
-        run: |
-          "$BIN" --headless --test --force-colors
-
-      # Check class reference
-      - name: Check for class reference updates
-        run: |
-          echo "Running --doctool to see if this changes the public API without updating the documentation."
-          echo -e "If a diff is shown, it means that your code/doc changes are incomplete and you should update the class reference with --doctool.\n\n"
-          "$BIN" --doctool --headless > /dev/null 2>&1 || true
-          git diff --color --exit-code -- doc/ modules/ && ! git ls-files --others --exclude-standard | sed -e 's/^/New doc file missing in PR: /' | grep 'xml$'
-
   macos-editor:
-    name: 🍎 macOS editor (dev_build, AI tests)
+    name: 🍎 macOS editor (dev_build, tests, docs)
     needs: static-checks
     if: github.repository == 'Himasnhu-AT/godot' && (needs.static-checks.outputs.sources-changed == 'true' || github.event_name != 'pull_request')
     # Same runner as macos_builds.yml (Apple Silicon). Only arm64 is built, so the binary runs on the runner.
@@ -190,3 +113,14 @@ jobs:
         run: |
           "$BIN" --version
           "$BIN" --test --test-case="*[AI]*" --force-colors
+
+      - name: Unit tests (full suite)
+        run: |
+          "$BIN" --test --force-colors
+
+      # Check class reference
+      - name: Check for class reference updates
+        run: |
+          echo "Running --doctool to see if this changes the public API without updating the documentation."
+          "$BIN" --doctool --headless > /dev/null 2>&1 || true
+          git diff --color --exit-code -- doc/ modules/ && ! git ls-files --others --exclude-standard | sed -e 's/^/New doc file missing in PR: /' | grep 'xml

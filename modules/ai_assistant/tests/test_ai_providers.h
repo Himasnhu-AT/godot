@@ -39,6 +39,7 @@
 #include "../providers/provider_openai_responses.h"
 #include "support/ai_provider_harness.h"
 #include "support/ai_sse_fixtures.h"
+#include "support/live_tls.h"
 
 #include "core/os/os.h"
 #include "tests/test_macros.h"
@@ -782,8 +783,12 @@ TEST_CASE("[AI][Gemini] Schema sanitizer keeps the supported subset and drops th
 
 static void run_live_echo(const String &p_api, const String &p_base_url, const String &p_model, const String &p_key) {
 	// Arrange
+	ai_live_ensure_tls_certificates();
 	Ref<AIProvider> provider = AIProviderFactory::create(p_api);
-	REQUIRE(provider.is_valid());
+	CHECK(provider.is_valid());
+	if (provider.is_null()) {
+		return;
+	}
 	AIProviderConfig cfg;
 	cfg.api = p_api;
 	cfg.base_url = p_base_url;
@@ -800,7 +805,8 @@ static void run_live_echo(const String &p_api, const String &p_base_url, const S
 	LocalVector<AIStreamEvent> events;
 
 	// Act
-	REQUIRE(provider->start_stream(req) == OK);
+	const Error start_err = provider->start_stream(req);
+	CHECK(start_err == OK);
 	const uint64_t deadline = OS::get_singleton()->get_ticks_msec() + 180000;
 	while (provider->is_streaming() && OS::get_singleton()->get_ticks_msec() < deadline) {
 		provider->poll(events);
