@@ -15,6 +15,7 @@ env_ai.add_source_files(module_obj, "net/*.cpp")
 env_ai.add_source_files(module_obj, "providers/*.cpp")
 env_ai.add_source_files(module_obj, "agent/*.cpp")
 env_ai.add_source_files(module_obj, "mcp/*.cpp")
+env_ai.add_source_files(module_obj, "runtime/*.cpp")
 
 if env.editor_build:
     env_ai.add_source_files(module_obj, "editor/*.cpp")
