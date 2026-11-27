@@ -36,6 +36,7 @@
 #include "../core/ai_ops_executor.h"
 #include "../core/ai_tool_registry.h"
 #include "../core/tools/ai_echo_tool.h"
+#include "../editor/ai_chat_dock.h"
 #include "support/mock_provider.h"
 #include "support/temp_data_dir.h"
 
@@ -522,6 +523,56 @@ TEST_CASE("[AI][SystemPrompt] Prompt includes version, project, scene and extra 
 	CHECK(prompt.contains("class_docs"));
 	CHECK(prompt.contains("GDScript 2.0"));
 	CHECK(prompt.contains("Always answer in French."));
+}
+
+TEST_CASE("[AI][Markdown] Emphasis, inline code and headings become BBCode") {
+	// Arrange
+	const String md = "# Title\nSome **bold**, *italic*, ~~gone~~ and `code [x]`.";
+
+	// Act
+	const String bb = AIChatDock::markdown_to_bbcode(md);
+
+	// Assert
+	CHECK(bb == "[b]Title[/b]\nSome [b]bold[/b], [i]italic[/i], [s]gone[/s] and [code]code [lb]x[rb][/code].");
+}
+
+TEST_CASE("[AI][Markdown] Fenced code blocks keep their text and escape brackets") {
+	// Arrange
+	const String md = "Run:\n```gdscript\nvar a := [1, 2]\n**not bold**\n```\nDone";
+
+	// Act
+	const String bb = AIChatDock::markdown_to_bbcode(md);
+
+	// Assert
+	CHECK(bb == "Run:\n[code]var a := [lb]1, 2[rb]\n**not bold**[/code]\nDone");
+}
+
+TEST_CASE("[AI][Markdown] Lists, snake_case and BBCode in model output are handled safely") {
+	// Arrange
+	const String md = "- first\n1. one\nuse my_var_name\n[color=red]x[/color] [img]res://a.png[/img]";
+
+	// Act
+	const String bb = AIChatDock::markdown_to_bbcode(md);
+
+	// Assert
+	CHECK(bb.contains(String::chr(0x2022) + " first"));
+	CHECK(bb.contains("1. one"));
+	CHECK(bb.contains("my_var_name"));
+	CHECK_FALSE(bb.contains("[i]"));
+	CHECK_FALSE(bb.contains("[color=red]"));
+	CHECK_FALSE(bb.contains("[img]"));
+}
+
+TEST_CASE("[AI][Markdown] Only http and https links become clickable") {
+	// Arrange
+	const String md = "[docs](https://docs.godotengine.org) [bad](file:///etc/passwd)";
+
+	// Act
+	const String bb = AIChatDock::markdown_to_bbcode(md);
+
+	// Assert
+	CHECK(bb.contains("[url=https://docs.godotengine.org]docs[/url]"));
+	CHECK_FALSE(bb.contains("[url=file"));
 }
 
 } // namespace TestAIAgent
