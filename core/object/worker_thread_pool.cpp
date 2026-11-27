@@ -56,8 +56,10 @@ thread_local WorkerThreadPool::UnlockableLocks WorkerThreadPool::unlockable_lock
 
 void WorkerThreadPool::_process_task(Task *p_task) {
 #ifdef THREADS_ENABLED
-	int pool_thread_index = thread_ids[Thread::get_caller_id()];
-	ThreadData &curr_thread = threads[pool_thread_index];
+	// The caller isn't a pool thread when it runs a group task it waits for (see wait_for_group_task_completion()),
+	// or when the pool has no threads (see _post_tasks()).
+	int pool_thread_index = get_thread_index();
+	ThreadData *curr_thread = pool_thread_index != -1 ? &threads[pool_thread_index] : nullptr;
 	Task *prev_task = nullptr; // In case this is recursively called.
 
 	bool safe_for_nodes_backup = is_current_thread_safe_for_nodes();
@@ -72,15 +74,19 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		// its pre-created threads can't have ScriptServer::thread_enter() called on them early.
 		// Therefore, we do it late at the first opportunity, so in case the task
 		// about to be run uses scripting, guarantees are held.
-		ScriptServer::thread_enter();
+		if (curr_thread) {
+			ScriptServer::thread_enter();
+		}
 
 		task_mutex.lock();
 		p_task->pool_thread_index = pool_thread_index;
-		prev_task = curr_thread.current_task;
-		curr_thread.current_task = p_task;
-		curr_thread.has_pump_task = p_task->is_pump_task;
-		if (p_task->pending_notify_yield_over) {
-			curr_thread.yield_is_over = true;
+		if (curr_thread) {
+			prev_task = curr_thread->current_task;
+			curr_thread->current_task = p_task;
+			curr_thread->has_pump_task = p_task->is_pump_task;
+			if (p_task->pending_notify_yield_over) {
+				curr_thread->yield_is_over = true;
+			}
 		}
 		task_mutex.unlock();
 	}
@@ -164,13 +170,15 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 
 #ifdef THREADS_ENABLED
 	{
-		curr_thread.current_task = prev_task;
+		if (curr_thread) {
+			curr_thread->current_task = prev_task;
+		}
 		if (low_priority) {
 			low_priority_threads_used--;
 
 			if (_try_promote_low_priority_task()) {
-				if (prev_task) { // Otherwise, this thread will catch it.
-					_notify_threads(&curr_thread, 1, 0);
+				if (prev_task || !curr_thread) { // Otherwise, this thread will catch it.
+					_notify_threads(curr_thread, 1, 0);
 				}
 			}
 		}
@@ -326,6 +334,23 @@ void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, 
 			to_process--;
 		}
 	}
+}
+
+WorkerThreadPool::Task *WorkerThreadPool::_take_queued_group_task(const Group *p_group) {
+	for (SelfList<Task> *E = task_queue.first(); E; E = E->next()) {
+		if (E->self()->group == p_group) {
+			task_queue.remove(E);
+			return E->self();
+		}
+	}
+	for (SelfList<Task> *E = low_priority_task_queue.first(); E; E = E->next()) {
+		if (E->self()->group == p_group) {
+			low_priority_task_queue.remove(E);
+			low_priority_threads_used++; // Same as a promotion; _process_task() gives the slot back.
+			return E->self();
+		}
+	}
+	return nullptr;
 }
 
 bool WorkerThreadPool::_try_promote_low_priority_task() {
@@ -733,6 +758,19 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 
 	{
 		Group *group = *groupp;
+
+		// If none of the group's tasks has started yet, run one here instead of waiting for a pool thread to do it.
+		// A pool thread may never become free: the caller may hold a lock that all of them are blocked on (ShaderRD
+		// holds a shader version's mutex while it waits for the variants to compile, and threads loading resources
+		// that use that shader block on the same mutex). A group task runs every element no other thread has claimed
+		// yet, so this is enough for the group to finish. The other tasks of the group stay queued, so idle threads
+		// can still help; whatever is left for them when they start is nothing.
+		task_mutex.lock();
+		Task *queued_task = _take_queued_group_task(group);
+		task_mutex.unlock();
+		if (queued_task) {
+			_process_task(queued_task);
+		}
 
 		if (this == singleton) {
 			_unlock_unlockable_mutexes();
