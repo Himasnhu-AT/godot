@@ -259,6 +259,28 @@ TEST_CASE("[AI][GameBridge][SceneTree] Inputs pressed with pressed:true stay hel
 	CHECK_FALSE(_action_event(end, 0)->is_pressed());
 }
 
+TEST_CASE("[AI][GameBridge] hold_frames releases after that many frames, however long they take") {
+	// Arrange
+	AIGameInputPlayer player;
+	REQUIRE(player.parse(_steps(R"([{"type": "key", "key": "W", "hold_frames": 3}])")).is_empty());
+	Vector<Ref<InputEvent>> events;
+	int frames_until_release = 0;
+	bool done = false;
+
+	// Act: one frame every 500 ms, as in a game that is still loading.
+	for (int frame = 0; frame < 10 && !done; frame++) {
+		done = player.tick(uint64_t(frame) * 500, Vector2(), events);
+		frames_until_release = frame;
+	}
+
+	// Assert
+	CHECK(done);
+	CHECK(frames_until_release == 3);
+	REQUIRE(events.size() == 2);
+	CHECK(events[0]->is_pressed());
+	CHECK_FALSE(events[1]->is_pressed());
+}
+
 TEST_CASE("[AI][GameBridge] A sequence longer than 60 seconds is refused") {
 	// Arrange
 	AIGameInputPlayer player;
@@ -346,6 +368,8 @@ TEST_CASE("[AI][GameBridge][SceneTree] get returns a body summary and the reques
 	CHECK(String(node["path"]) == "/root/Main/Player");
 	CHECK(double(node["speed"]) == doctest::Approx(5.0));
 	CHECK(node.has("is_on_floor"));
+	CHECK(bool(node["can_process"]));
+	CHECK(String(node["process_mode"]) == "inherit");
 	const Dictionary props = result["properties"];
 	CHECK(double(props["position:y"]) == doctest::Approx(2.0));
 	CHECK(Array(props["velocity"]).size() == 3);

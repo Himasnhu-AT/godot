@@ -172,6 +172,13 @@ String AIGameInputPlayer::parse(const Array &p_steps, bool p_check_actions) {
 		if (has_hold && hold < 0) {
 			return where + ": 'hold_ms' must be 0 or more.";
 		}
+		double hold_frames = 0;
+		if (_get_number(d, "hold_frames", hold_frames) && type != "wait" && type != "mouse_motion") {
+			if (hold_frames < 1) {
+				return where + ": 'hold_frames' must be 1 or more.";
+			}
+			s.frames = MIN(int64_t(hold_frames), int64_t(3600));
+		}
 
 		if (type == "action") {
 			s.type = STEP_ACTION;
@@ -279,6 +286,9 @@ String AIGameInputPlayer::parse(const Array &p_steps, bool p_check_actions) {
 		}
 		if (s.mode != PRESS_AND_RELEASE && s.type != STEP_WAIT && s.type != STEP_MOUSE_MOTION) {
 			s.duration_msec = has_hold ? uint64_t(hold) : 0; // Press or release only: no hold unless asked.
+		}
+		if (s.frames > 0) {
+			s.duration_msec = 0;
 		}
 		if (s.duration_msec > MAX_STEP_MSEC) {
 			return vformat("%s: %d ms is too long (at most %d ms per step).", where, s.duration_msec, MAX_STEP_MSEC);
@@ -465,7 +475,8 @@ bool AIGameInputPlayer::tick(uint64_t p_now_msec, const Vector2 &p_mouse_positio
 			const Vector2 target = s.relative * (double(elapsed) / double(s.duration_msec));
 			_emit_motion(s, target - motion_sent, r_events);
 		}
-		bool done = (s.type == STEP_WAIT && s.frames > 0) ? step_ticks >= s.frames : elapsed >= s.duration_msec;
+		// Frame counts (wait frames, hold_frames) do not depend on the frame rate; hold_ms and ms do.
+		bool done = s.frames > 0 ? step_ticks >= s.frames : elapsed >= s.duration_msec;
 		if (step_sent_button && step_ticks < 1) {
 			done = false; // A press and the next button event never share a frame, so the game sees both.
 		}
@@ -861,7 +872,13 @@ Dictionary AIGameBridge::describe_node(Node *p_node, bool p_detailed) {
 	if (p_node->is_inside_tree() && p_node->has_method("is_on_floor")) {
 		d["is_on_floor"] = p_node->call("is_on_floor");
 	}
-	d["process_mode"] = int(p_node->get_process_mode());
+	static const char *process_modes[] = { "inherit", "pausable", "when_paused", "always", "disabled" };
+	const int process_mode = int(p_node->get_process_mode());
+	d["process_mode"] = (process_mode >= 0 && process_mode < 5) ? String(process_modes[process_mode]) : itos(process_mode);
+	if (p_node->is_inside_tree()) {
+		// False while the game keeps the node disabled (loading screens) or paused: input will not move it yet.
+		d["can_process"] = p_node->can_process();
+	}
 	List<Node::GroupInfo> groups;
 	p_node->get_groups(&groups);
 	Array group_names;

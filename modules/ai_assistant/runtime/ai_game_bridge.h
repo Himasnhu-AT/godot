@@ -67,7 +67,7 @@ public:
 		StepType type = STEP_WAIT;
 		PressMode mode = PRESS_AND_RELEASE;
 		uint64_t duration_msec = 0; // hold_ms, ms, or duration_ms of a mouse motion.
-		int64_t frames = 0; // STEP_WAIT by frames.
+		int64_t frames = 0; // STEP_WAIT by frames, or hold_frames of a press: counted in frames instead of ms.
 		StringName action;
 		float strength = 1.0;
 		Key keycode = Key::NONE;

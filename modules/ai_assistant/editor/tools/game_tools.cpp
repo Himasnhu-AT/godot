@@ -135,6 +135,10 @@ static uint64_t _input_duration_msec(const Array &p_steps) {
 		if (frames.get_type() == Variant::INT || frames.get_type() == Variant::FLOAT) {
 			total += uint64_t(MAX(0.0, double(frames))) * 50;
 		}
+		const Variant hold_frames = d.get("hold_frames", Variant());
+		if (hold_frames.get_type() == Variant::INT || hold_frames.get_type() == Variant::FLOAT) {
+			total += uint64_t(MAX(0.0, double(hold_frames))) * 50;
+		}
 		total += 150; // Default holds and one frame per step.
 	}
 	return MIN(total, uint64_t(120000));
@@ -227,6 +231,7 @@ static Dictionary _input_step_schema() {
 	props["ctrl"] = ai_prop("boolean", "key: hold Ctrl.");
 	props["alt"] = ai_prop("boolean", "key: hold Alt.");
 	props["hold_ms"] = ai_prop("integer", "action/key/mouse_button: how long to hold before releasing (default 100; 50 for mouse buttons). Movement needs long holds (500-2000).");
+	props["hold_frames"] = ai_prop("integer", "action/key/mouse_button: hold for this many frames instead of hold_ms. Use it when the game runs slowly (low fps): the same number of frames moves the same distance.");
 	props["pressed"] = ai_prop("boolean", "action/key/mouse_button: true presses and keeps it held (e.g. run while turning the camera), false releases it. Inputs still held are released at the end of the sequence.");
 	props["relative"] = _number_array_prop("mouse_motion: [dx, dy] in pixels. Turns the camera in mouse-look games (~0.1-0.3 degrees per pixel in most games).");
 	props["position"] = _number_array_prop("mouse_motion/mouse_button: [x, y] in viewport pixels (mouse_button defaults to the current cursor).");
