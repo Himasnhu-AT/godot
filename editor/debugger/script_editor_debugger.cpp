@@ -788,6 +788,25 @@ void ScriptEditorDebugger::_msg_error(uint64_t p_thread_id, const Array &p_data)
 	} else {
 		error_count++;
 	}
+
+	Dictionary error_info;
+	error_info["message"] = oe.error_descr.is_empty() ? oe.error : oe.error_descr;
+	error_info["error"] = oe.error;
+	error_info["file"] = oe.source_file;
+	error_info["line"] = oe.source_line;
+	error_info["function"] = oe.source_func;
+	error_info["is_warning"] = oe.warning;
+	error_info["time"] = time;
+	Array stack;
+	for (const ScriptLanguage::StackInfo &frame : oe.callstack) {
+		Dictionary frame_info;
+		frame_info["file"] = frame.file;
+		frame_info["line"] = frame.line;
+		frame_info["function"] = frame.func;
+		stack.push_back(frame_info);
+	}
+	error_info["stack"] = stack;
+	emit_signal(SNAME("runtime_error"), error_info);
 }
 
 void ScriptEditorDebugger::_msg_servers_function_signature(uint64_t p_thread_id, const Array &p_data) {
@@ -2103,6 +2122,7 @@ void ScriptEditorDebugger::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("set_breakpoint", PropertyInfo("script"), PropertyInfo(Variant::INT, "line"), PropertyInfo(Variant::BOOL, "enabled")));
 	ADD_SIGNAL(MethodInfo("clear_breakpoints"));
 	ADD_SIGNAL(MethodInfo("errors_cleared"));
+	ADD_SIGNAL(MethodInfo("runtime_error", PropertyInfo(Variant::DICTIONARY, "error")));
 }
 
 void ScriptEditorDebugger::add_debugger_tab(Control *p_control) {

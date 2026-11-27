@@ -30,8 +30,43 @@
 
 #include "ai_editor_tools.h"
 
-// STUB (W0). W2 registers the editor tools here.
+#include "../../core/ai_tool_registry.h"
+#include "../ai_debug_bridge.h"
+#include "ai_function_tool.h"
 
-void ai_register_editor_tools() {}
+static Vector<String> registered_tools;
+static AIDebugBridge *debug_bridge = nullptr;
 
-void ai_unregister_editor_tools() {}
+void ai_register_editor_tools() {
+	if (!debug_bridge) {
+		debug_bridge = memnew(AIDebugBridge);
+	}
+	AIToolRegistry *registry = AIToolRegistry::get_singleton();
+	ERR_FAIL_NULL(registry);
+	Vector<Ref<AITool>> tools;
+	ai_append_scene_tools(tools);
+	ai_append_node_tools(tools);
+	ai_append_fs_tools(tools);
+	ai_append_script_tools(tools);
+	ai_append_run_tools(tools);
+	ai_append_view_tools(tools);
+	for (const Ref<AITool> &tool : tools) {
+		if (registry->register_tool(tool) == OK && !registered_tools.has(tool->get_name())) {
+			registered_tools.push_back(tool->get_name());
+		}
+	}
+}
+
+void ai_unregister_editor_tools() {
+	AIToolRegistry *registry = AIToolRegistry::get_singleton();
+	if (registry) {
+		for (const String &name : registered_tools) {
+			registry->unregister_tool(name);
+		}
+	}
+	registered_tools.clear();
+	if (debug_bridge) {
+		memdelete(debug_bridge);
+		debug_bridge = nullptr;
+	}
+}
