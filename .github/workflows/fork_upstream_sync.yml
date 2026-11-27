@@ -1,0 +1,58 @@
+name: 🔄 Upstream sync
+# Merges godotengine/godot master into the fork's master once a day through a PR in the fork
+# (misc/fork/sync_upstream.sh does the work; see misc/fork/README.md).
+#
+# Token: pushes and PRs made with the default GITHUB_TOKEN do not trigger other workflows, so a sync PR
+# opened with it gets no Fork CI run, and GITHUB_TOKEN cannot push commits that change .github/workflows/.
+# Set the optional FORK_SYNC_TOKEN secret (a fine-grained PAT limited to this fork, with Contents,
+# Pull requests, Issues and Workflows read/write) to get both.
+on:
+  schedule:
+    # Daily, off the hour to avoid the scheduler's busiest minutes.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Merge in the runner and report only (no push, no PR, no issue).
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge godotengine/godot master
+    # Never run on other forks of this repository.
+    if: github.repository == 'Himasnhu-AT/godot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0 # Full history: the merge needs the merge base.
+          token: ${{ secrets.FORK_SYNC_TOKEN || github.token }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Merge upstream and open a PR or an issue
+        env:
+          # Every gh call in the script passes --repo "$REPO"; the script refuses godotengine/*.
+          REPO: ${{ github.repository }}
+          BASE_BRANCH: master
+          GH_TOKEN: ${{ secrets.FORK_SYNC_TOKEN || github.token }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          bash ./misc/fork/sync_upstream.sh
