@@ -34,6 +34,7 @@
 
 #include "core/string/ustring.h"
 #include "core/variant/dictionary.h"
+#include "core/variant/variant.h"
 
 // Newest first. The server answers initialize with the client's version when supported, else the first one.
 inline constexpr const char *MCP_PROTOCOL_VERSIONS[] = { "2025-11-25", "2025-06-18", "2025-03-26" };

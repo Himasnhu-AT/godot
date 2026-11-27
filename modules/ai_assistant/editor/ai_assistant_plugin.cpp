@@ -68,6 +68,13 @@ void AIAssistantPlugin::_notification(int p_what) {
 			if (started && EditorSettings::get_singleton()->check_changed_settings_in_group("ai_assistant")) {
 				_apply_settings();
 			}
+			if (started && mcp_clients && EditorSettings::get_singleton()->check_changed_settings_in_group("ai_assistant/mcp_client")) {
+				if (bool(EDITOR_GET(AI_SETTING_MCP_CLIENT_ENABLED))) {
+					mcp_clients->reload();
+				} else {
+					mcp_clients->stop_all();
+				}
+			}
 		} break;
 
 		case NOTIFICATION_EXIT_TREE: {

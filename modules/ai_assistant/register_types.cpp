@@ -49,7 +49,8 @@ void initialize_ai_assistant_module(ModuleInitializationLevel p_level) {
 		// AITool, AIToolRegistry and AIOpsExecutor are GDCLASS objects but are not registered with
 		// ClassDB: they are internal to the module, like most editor docks. Only classes that must be
 		// found by name are registered, as internal classes, so no XML docs are needed.
-		// Native MainLoop used by `--mcp-stdio` / `--main-loop MCPStdioBridge`.
+		// MainLoop behind `--mcp-stdio`; main.cpp instantiates it directly. (Internal classes can't be
+		// created by name, so `--main-loop MCPStdioBridge` does not work; use `--mcp-stdio`.)
 		GDREGISTER_INTERNAL_CLASS(MCPStdioBridge);
 
 		tool_registry = memnew(AIToolRegistry);

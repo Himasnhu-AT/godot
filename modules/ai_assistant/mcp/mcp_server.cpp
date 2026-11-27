@@ -37,6 +37,7 @@
 #include "mcp_types.h"
 
 #include "core/config/project_settings.h"
+#include "core/io/file_access.h"
 #include "core/io/json.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
@@ -423,7 +424,7 @@ Error MCPServer::start(int p_port) {
 		return err;
 	}
 	port = http->get_port();
-	token = MCPProtocol::generate_random_hex(32);
+	token = _load_or_create_token();
 	if (token.is_empty()) {
 		http->stop();
 		return ERR_CANT_CREATE;
@@ -479,9 +480,54 @@ String MCPServer::get_url() const {
 	return "http://127.0.0.1:" + itos(port) + MCP_ENDPOINT_PATH;
 }
 
+// The token is kept in the user's data dir (owner-only), so clients configured with
+// `claude mcp add --transport http ... --header "Authorization: Bearer <token>"` keep working after an
+// editor restart. rotate_token() replaces it.
+static String _token_path() {
+	return ai_get_data_dir().path_join("mcp_server_token");
+}
+
+static bool _is_valid_token(const String &p_token) {
+	if (p_token.length() != 64) {
+		return false;
+	}
+	for (int i = 0; i < p_token.length(); i++) {
+		if (!is_hex_digit(p_token[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static Error _save_token(const String &p_token) {
+	const String path = _token_path();
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+	ERR_FAIL_COND_V_MSG(f.is_null(), ERR_CANT_CREATE, "MCP server: can't save the access token.");
+	f->store_string(p_token);
+	f.unref();
+	FileAccess::set_unix_permissions(path, FileAccess::UNIX_READ_OWNER | FileAccess::UNIX_WRITE_OWNER);
+	return OK;
+}
+
+String MCPServer::_load_or_create_token() {
+	const String path = _token_path();
+	if (FileAccess::exists(path)) {
+		const String saved = FileAccess::get_file_as_string(path).strip_edges();
+		if (_is_valid_token(saved)) {
+			return saved;
+		}
+	}
+	const String fresh = MCPProtocol::generate_random_hex(32);
+	if (!fresh.is_empty()) {
+		_save_token(fresh);
+	}
+	return fresh;
+}
+
 void MCPServer::rotate_token() {
 	const String new_token = MCPProtocol::generate_random_hex(32);
 	ERR_FAIL_COND(new_token.is_empty());
+	_save_token(new_token);
 	token = new_token;
 	if (running) {
 		instance_registry.register_self(port, token, get_url());

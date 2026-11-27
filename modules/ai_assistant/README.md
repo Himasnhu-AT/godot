@@ -20,7 +20,7 @@ thread and applies the approval policy. Scene edits are undoable ("AI: ..." acti
 | `mcp/mcp_server.*`, `mcp/mcp_protocol.*`, `mcp/mcp_stdio_bridge.*`, `net/http_server_lite.*`, `core/ai_instance_registry.*` | W3 | MCP server and stdio bridge. Also `main/main.cpp` (`--mcp-port`, `--mcp-stdio`). |
 | `mcp/mcp_client*.*` | W4 | MCP client. |
 | `agent/`, `editor/ai_chat_dock.*`, `editor/ai_settings_dialog.*`, `core/ai_credentials.cpp` | W5 | Agent loop and UI. |
-| `.github/workflows/fork_*.yml`, `.github/UPSTREAM_PIN` | W6 | Fork CI and upstream sync. |
+| `.github/workflows/fork_*.yml`, `.github/UPSTREAM_PIN`, `misc/fork/` | W6 | Fork CI and upstream sync. |
 | `editor/ai_assistant_plugin.*`, `register_types.*`, `FORK.md` | W7 | Integration. |
 
 ## Build and test
@@ -29,5 +29,8 @@ thread and applies the approval policy. Scene edits are undoable ("AI: ..." acti
 memgate -- scons platform=macos target=editor dev_build=yes tests=yes vulkan=no accesskit=no angle=no -j6
 bin/godot.macos.editor.dev.arm64 --test --test-case="*[AI]*"
 ```
+
+End to end: start an editor with `--mcp-port 6571`, then pipe JSON-RPC lines into
+`bin/godot.macos.editor.dev.arm64 --mcp-stdio --path <project>` (see FORK.md for client setup).
 
 All classes are internal (not registered for scripting), so the module needs no `doc_classes/` XML.

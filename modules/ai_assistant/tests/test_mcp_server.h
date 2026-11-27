@@ -408,6 +408,32 @@ TEST_CASE("[AI][MCPServer] Rotating the token rejects the old one") {
 	CHECK(r.status == 401);
 }
 
+TEST_CASE("[AI][MCPServer] Token is reused after a restart so saved client configs keep working") {
+	// Arrange
+	MCPTestDataDir data_dir;
+	MCPServer *server = memnew(MCPServer);
+	REQUIRE(server->start(0) == OK);
+	const String first_token = server->get_token();
+	server->stop();
+
+	// Act
+	REQUIRE(server->start(0) == OK);
+	const String second_token = server->get_token();
+	server->rotate_token();
+	const String rotated = server->get_token();
+	server->stop();
+	REQUIRE(server->start(0) == OK);
+	const String after_rotation_restart = server->get_token();
+	server->stop();
+	memdelete(server);
+
+	// Assert
+	CHECK(first_token.length() == 64);
+	CHECK(second_token == first_token);
+	CHECK(rotated != first_token);
+	CHECK(after_rotation_restart == rotated);
+}
+
 TEST_CASE("[AI][MCPStdioBridge] URL parsing accepts http URLs only") {
 	String host;
 	int port = 0;

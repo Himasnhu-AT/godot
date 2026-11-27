@@ -47,6 +47,8 @@ class MCPServer : public Object {
 
 	static MCPServer *singleton;
 
+	static String _load_or_create_token();
+
 	bool running = false;
 	int port = 0;
 	String token;
