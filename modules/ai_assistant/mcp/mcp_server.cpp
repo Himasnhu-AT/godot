@@ -172,11 +172,10 @@ String MCPServer::_get_allowed_origins() const {
 		return allowed_origins_override;
 	}
 #ifdef TOOLS_ENABLED
-	if (EditorSettings::get_singleton() && EditorSettings::get_singleton()->has_setting(AI_SETTING_MCP_SERVER_ALLOWED_ORIGINS)) {
-		return EditorSettings::get_singleton()->get_setting(AI_SETTING_MCP_SERVER_ALLOWED_ORIGINS);
-	}
-#endif
+	return ai_get_setting(AI_SETTING_MCP_SERVER_ALLOWED_ORIGINS, String());
+#else
 	return String();
+#endif
 }
 
 void MCPServer::set_allowed_origins(const String &p_allowed) {
@@ -501,11 +500,19 @@ static bool _is_valid_token(const String &p_token) {
 
 static Error _save_token(const String &p_token) {
 	const String path = _token_path();
+	const BitField<FileAccess::UnixPermissionFlags> owner_rw = FileAccess::UNIX_READ_OWNER | FileAccess::UNIX_WRITE_OWNER;
+	// FileAccess writes to a temporary file that takes the permissions of the existing file, so make the file
+	// owner-only while it is still empty: the token is never on disk with wider permissions.
+	if (!FileAccess::exists(path)) {
+		Ref<FileAccess> empty = FileAccess::open(path, FileAccess::WRITE);
+		ERR_FAIL_COND_V_MSG(empty.is_null(), ERR_CANT_CREATE, "MCP server: can't save the access token.");
+	}
+	FileAccess::set_unix_permissions(path, owner_rw);
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
 	ERR_FAIL_COND_V_MSG(f.is_null(), ERR_CANT_CREATE, "MCP server: can't save the access token.");
 	f->store_string(p_token);
 	f.unref();
-	FileAccess::set_unix_permissions(path, FileAccess::UNIX_READ_OWNER | FileAccess::UNIX_WRITE_OWNER);
+	FileAccess::set_unix_permissions(path, owner_rw);
 	return OK;
 }
 

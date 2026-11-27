@@ -30,8 +30,12 @@
 
 #include "ai_settings.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
+#include "core/io/file_access.h"
+#include "core/os/mutex.h"
 #include "core/os/os.h"
+#include "core/templates/hash_set.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/file_system/editor_paths.h"
@@ -64,7 +68,19 @@ const AIProviderPreset *ai_find_provider_preset(const String &p_id) {
 	return nullptr;
 }
 
+bool ai_provider_requires_key(const AIProviderPreset &p_preset) {
+	return p_preset.env_var[0] != 0 && String(p_preset.id) != "custom";
+}
+
 static String data_dir_override;
+
+// The folder holds API keys, the MCP token and conversations: only the owner may enter it.
+static void _restrict_dir(const String &p_dir) {
+	const BitField<FileAccess::UnixPermissionFlags> owner_rwx = FileAccess::UNIX_READ_OWNER | FileAccess::UNIX_WRITE_OWNER | FileAccess::UNIX_EXECUTE_OWNER;
+	if ((int64_t(FileAccess::get_unix_permissions(p_dir)) & 0777) != int64_t(owner_rwx)) {
+		FileAccess::set_unix_permissions(p_dir, owner_rwx);
+	}
+}
 
 void ai_set_data_dir_override(const String &p_dir) {
 	data_dir_override = p_dir;
@@ -75,6 +91,7 @@ String ai_get_data_dir() {
 		if (!DirAccess::exists(data_dir_override)) {
 			DirAccess::make_dir_recursive_absolute(data_dir_override);
 		}
+		_restrict_dir(data_dir_override);
 		return data_dir_override;
 	}
 	String base;
@@ -90,7 +107,65 @@ String ai_get_data_dir() {
 	if (!DirAccess::exists(dir)) {
 		DirAccess::make_dir_recursive_absolute(dir);
 	}
+	_restrict_dir(dir);
 	return dir;
+}
+
+bool ai_is_project_path(const String &p_path) {
+	return ai_is_project_path_of(p_path, ProjectSettings::get_singleton() ? ProjectSettings::get_singleton()->get_resource_path() : String());
+}
+
+bool ai_is_project_path_of(const String &p_path, const String &p_project_dir) {
+	const String path = p_path.strip_edges();
+	if (path.is_empty()) {
+		return false;
+	}
+	const String lower = path.to_lower();
+	if (lower.begins_with("res://") || lower.begins_with("user://")) {
+		return true;
+	}
+	const String project_dir = p_project_dir.strip_edges();
+	if (project_dir.is_empty()) {
+		return false;
+	}
+	// Compare case-insensitively: on macOS and Windows "/Proj" and "/proj" are the same folder.
+	const String abs = path.simplify_path().to_lower();
+	const String root = project_dir.simplify_path().to_lower().trim_suffix("/");
+	if (root.is_empty()) {
+		return false;
+	}
+	return abs == root || abs.begins_with(root + "/");
+}
+
+#ifdef TOOLS_ENABLED
+static Mutex override_warning_mutex;
+static HashSet<String> override_warned;
+
+Variant ai_get_setting_from(const EditorSettings *p_settings, const String &p_name, const Variant &p_default) {
+	if (!p_settings || !p_settings->has_setting(p_name)) {
+		return p_default;
+	}
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	if (ps && ps->has_editor_setting_override(p_name)) {
+		MutexLock lock(override_warning_mutex);
+		if (!override_warned.has(p_name)) {
+			override_warned.insert(p_name);
+			WARN_PRINT(vformat("The project overrides the editor setting \"%s\" (editor_overrides in project.godot). AI Assistant settings can't be overridden by a project: the override is ignored.", p_name));
+		}
+	}
+	// Object::get() reads the user's own value; EditorSettings::get_setting() would return the project override.
+	bool valid = false;
+	const Variant value = p_settings->get(p_name, &valid);
+	return valid ? value : p_default;
+}
+#endif
+
+Variant ai_get_setting(const String &p_name, const Variant &p_default) {
+#ifdef TOOLS_ENABLED
+	return ai_get_setting_from(EditorSettings::get_singleton(), p_name, p_default);
+#else
+	return p_default;
+#endif
 }
 
 #ifdef TOOLS_ENABLED
@@ -127,5 +202,6 @@ void ai_register_editor_settings() {
 	EDITOR_DEF(AI_SETTING_MCP_CLIENT_ENABLED, true);
 	EDITOR_DEF(AI_SETTING_MCP_CLIENT_CONFIG_PATH, "");
 	es->add_property_hint(PropertyInfo(Variant::STRING, AI_SETTING_MCP_CLIENT_CONFIG_PATH, PROPERTY_HINT_GLOBAL_FILE, "*.json"));
+	EDITOR_DEF(AI_SETTING_MCP_CLIENT_TRUST_READ_ONLY_HINTS, false);
 }
 #endif

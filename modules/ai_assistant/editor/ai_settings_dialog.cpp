@@ -85,7 +85,7 @@ void AISettingsDialog::_bind_methods() {
 void AISettingsDialog::_set_editor_setting(const String &p_name, const Variant &p_value) {
 	EditorSettings *es = EditorSettings::get_singleton();
 	ERR_FAIL_NULL(es);
-	if (es->get_setting(p_name) == p_value) {
+	if (ai_get_setting(p_name) == p_value) {
 		return;
 	}
 	es->set_setting(p_name, p_value);
@@ -191,6 +191,9 @@ void AISettingsDialog::_update_key_status(int p_row) {
 	StringName color = SNAME("warning_color");
 	if (preset->env_var[0] == 0) {
 		text = TTR("No key needed");
+		color = SNAME("font_readonly_color");
+	} else if (source.is_empty() && !ai_provider_requires_key(*preset)) {
+		text = TTR("No key (optional)");
 		color = SNAME("font_readonly_color");
 	} else if (source.begins_with("env:")) {
 		text = vformat(TTR("From env: %s"), source.substr(4));
@@ -397,8 +400,8 @@ void AISettingsDialog::refresh() {
 		const ProviderRow &row = provider_rows[i];
 		const String prefix = String(AI_SETTING_PROVIDERS_PREFIX) + row.id + "/";
 		if (es && es->has_setting(prefix + "model")) {
-			row.model_edit->set_text(es->get_setting(prefix + "model"));
-			row.base_url_edit->set_text(es->get_setting(prefix + "base_url"));
+			row.model_edit->set_text(ai_get_setting(prefix + "model", String()));
+			row.base_url_edit->set_text(ai_get_setting(prefix + "base_url", String()));
 		}
 		if (row.key_edit) {
 			row.key_edit->clear();
@@ -406,8 +409,8 @@ void AISettingsDialog::refresh() {
 		_update_key_status(i);
 	}
 	if (es && es->has_setting(AI_SETTING_MCP_SERVER_ENABLED)) {
-		mcp_enabled_check->set_pressed(es->get_setting(AI_SETTING_MCP_SERVER_ENABLED));
-		mcp_port_spin->set_value(es->get_setting(AI_SETTING_MCP_SERVER_PORT));
+		mcp_enabled_check->set_pressed(ai_get_setting(AI_SETTING_MCP_SERVER_ENABLED, false));
+		mcp_port_spin->set_value(ai_get_setting(AI_SETTING_MCP_SERVER_PORT, AI_MCP_DEFAULT_PORT));
 	}
 	updating = false;
 	_update_mcp_server_info();

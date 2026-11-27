@@ -37,7 +37,6 @@
 
 #ifdef TOOLS_ENABLED
 #include "editor/editor_node.h"
-#include "editor/settings/editor_settings.h"
 #endif
 
 AISystemPrompt::Context AISystemPrompt::gather_editor_context() {
@@ -56,9 +55,7 @@ AISystemPrompt::Context AISystemPrompt::gather_editor_context() {
 			}
 		}
 	}
-	if (EditorSettings::get_singleton() && EditorSettings::get_singleton()->has_setting(AI_SETTING_EXTRA_INSTRUCTIONS)) {
-		ctx.extra_instructions = EDITOR_GET(AI_SETTING_EXTRA_INSTRUCTIONS);
-	}
+	ctx.extra_instructions = ai_get_setting(AI_SETTING_EXTRA_INSTRUCTIONS, String());
 #endif
 	return ctx;
 }

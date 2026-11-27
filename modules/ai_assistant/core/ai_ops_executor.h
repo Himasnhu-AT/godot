@@ -70,7 +70,7 @@ private:
 	uint64_t next_id = 1;
 	List<Op> queue; // OP_QUEUED, guarded by mutex.
 	HashMap<uint64_t, Op> active; // OP_AWAITING_APPROVAL / OP_RUNNING, main thread only.
-	HashSet<String> session_grants; // "<tool>" approved "for this session".
+	HashSet<String> session_grants; // "<origin>\n<tool>" approved "for this session" by that origin only.
 	AIApprovalMode approval_mode = AIApprovalMode::AUTO_UNDOABLE;
 	uint64_t approval_timeout_usec = 120 * 1000000ULL;
 
@@ -93,7 +93,9 @@ public:
 	void poll(uint64_t p_budget_usec = 10000);
 	// Main thread. Answer to the approval_requested signal.
 	void resolve_approval(uint64_t p_id, bool p_approved, bool p_remember_for_session = false);
+	// Main thread. Without an origin, forgets every grant; with one ("chat", "mcp:<session>"), only that origin's.
 	void clear_session_grants();
+	void clear_session_grants(const String &p_origin);
 
 	void set_approval_mode(AIApprovalMode p_mode) { approval_mode = p_mode; }
 	AIApprovalMode get_approval_mode() const { return approval_mode; }

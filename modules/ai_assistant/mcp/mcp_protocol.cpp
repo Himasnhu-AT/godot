@@ -311,6 +311,9 @@ bool MCPProtocol::end_session(const String &p_session_id) {
 	if (!sessions.erase(p_session_id)) {
 		return false;
 	}
+	if (AIOpsExecutor::get_singleton()) {
+		AIOpsExecutor::get_singleton()->clear_session_grants("mcp:" + p_session_id);
+	}
 	for (KeyValue<uint64_t, PendingCall> &E : pending) {
 		if (E.value.session_id == p_session_id && !E.value.cancelled) {
 			E.value.cancelled = true;
@@ -330,6 +333,11 @@ void MCPProtocol::clear() {
 	}
 	pending.clear();
 	completed.clear();
+	if (AIOpsExecutor::get_singleton()) {
+		for (const KeyValue<String, Session> &E : sessions) {
+			AIOpsExecutor::get_singleton()->clear_session_grants("mcp:" + E.key);
+		}
+	}
 	sessions.clear();
 }
 

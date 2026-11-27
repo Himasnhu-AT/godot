@@ -334,6 +334,24 @@ TEST_CASE("[AI][MCPServer] Start registers an owner-only instance file and stop 
 	CHECK_FALSE(exists_after_stop);
 }
 
+#ifdef UNIX_ENABLED
+TEST_CASE("[AI][MCPServer] Saved access token file is readable by its owner only") {
+	// Arrange
+	ServerFixture f;
+	const String path = f.data_dir.get_path().path_join("mcp_server_token");
+
+	// Act
+	f.server->rotate_token();
+	const int64_t perms = int64_t(FileAccess::get_unix_permissions(path)) & 0777;
+	const String saved = FileAccess::get_file_as_string(path).strip_edges();
+
+	// Assert
+	REQUIRE(f.start_error == OK);
+	CHECK(perms == 0600);
+	CHECK(saved == f.server->get_token());
+}
+#endif
+
 TEST_CASE("[AI][MCPServer] Instance registry skips stale heartbeats") {
 	// Arrange
 	MCPTestDataDir data_dir;

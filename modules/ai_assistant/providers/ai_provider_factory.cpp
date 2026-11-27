@@ -36,10 +36,6 @@
 #include "provider_openai_chat.h"
 #include "provider_openai_responses.h"
 
-#ifdef TOOLS_ENABLED
-#include "editor/settings/editor_settings.h"
-#endif
-
 Ref<AIProvider> AIProviderFactory::create(const String &p_api) {
 	if (p_api == AI_API_ANTHROPIC) {
 		return memnew(AIProviderAnthropic);
@@ -69,19 +65,16 @@ Ref<AIProvider> AIProviderFactory::create_from_settings(const String &p_provider
 	cfg.api = preset->api;
 	cfg.base_url = preset->base_url;
 	cfg.model = preset->default_model;
-#ifdef TOOLS_ENABLED
-	if (EditorSettings::get_singleton()) {
-		const String prefix = String(AI_SETTING_PROVIDERS_PREFIX) + preset->id + "/";
-		cfg.base_url = EDITOR_GET(prefix + "base_url");
-		cfg.model = EDITOR_GET(prefix + "model");
-		cfg.max_tokens = EDITOR_GET(AI_SETTING_MAX_TOKENS);
-	}
-#endif
+	// ai_get_setting(), not EDITOR_GET: a project must not redirect requests that carry the user's API key.
+	const String prefix = String(AI_SETTING_PROVIDERS_PREFIX) + preset->id + "/";
+	cfg.base_url = ai_get_setting(prefix + "base_url", cfg.base_url);
+	cfg.model = ai_get_setting(prefix + "model", cfg.model);
+	cfg.max_tokens = ai_get_setting(AI_SETTING_MAX_TOKENS, cfg.max_tokens);
 	if (!p_model_override.is_empty()) {
 		cfg.model = p_model_override;
 	}
 	cfg.api_key = AICredentials::get_api_key(p_provider_id);
-	if (cfg.api_key.is_empty() && preset->env_var[0] != 0) {
+	if (cfg.api_key.is_empty() && ai_provider_requires_key(*preset)) {
 		if (r_error) {
 			*r_error = vformat("No API key for %s. Set %s or add the key in the AI settings.", preset->display_name, preset->env_var);
 		}

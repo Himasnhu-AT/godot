@@ -33,6 +33,7 @@
 // FROZEN CONTRACT (milestone 1). Every editor setting of the module lives under "ai_assistant/".
 
 #include "core/string/ustring.h"
+#include "core/variant/variant.h"
 
 #define AI_SETTING_DEFAULT_PROVIDER "ai_assistant/agent/default_provider"
 #define AI_SETTING_APPROVAL_MODE "ai_assistant/agent/approval_mode"
@@ -46,6 +47,7 @@
 #define AI_SETTING_MCP_SERVER_ALLOWED_ORIGINS "ai_assistant/mcp_server/allowed_origins"
 #define AI_SETTING_MCP_CLIENT_ENABLED "ai_assistant/mcp_client/enabled"
 #define AI_SETTING_MCP_CLIENT_CONFIG_PATH "ai_assistant/mcp_client/config_path"
+#define AI_SETTING_MCP_CLIENT_TRUST_READ_ONLY_HINTS "ai_assistant/mcp_client/trust_read_only_hints"
 
 #define AI_MCP_DEFAULT_PORT 6570
 
@@ -67,6 +69,9 @@ struct AIProviderPreset {
 // Built-in presets: anthropic, openai, gemini, kimi, openrouter, deepseek, ollama, custom.
 const AIProviderPreset *ai_get_provider_presets(int *r_count);
 const AIProviderPreset *ai_find_provider_preset(const String &p_id);
+// False for providers that work without an API key: ollama (no key at all) and custom (local servers usually
+// need none; a key from AI_CUSTOM_API_KEY or the settings is sent when there is one).
+bool ai_provider_requires_key(const AIProviderPreset &p_preset);
 
 // Module data directory (credentials, conversations, instance registry). Works in the editor and in
 // headless/bridge mode. Created on demand.
@@ -74,7 +79,24 @@ String ai_get_data_dir();
 // Tests only: redirect ai_get_data_dir() to a temporary directory. Empty restores the default.
 void ai_set_data_dir_override(const String &p_dir);
 
+// Reads one of the user's own "ai_assistant/*" editor settings. Always use this instead of EDITOR_GET or
+// EditorSettings::get_setting(): those return the opened project's "editor_overrides/<name>" value first, and a
+// project must not choose where API keys are sent, which commands start or what is approved. Project
+// overrides of "ai_assistant/*" are ignored (with a warning, once per setting). Returns p_default when the
+// editor settings are not available (tests, the --mcp-stdio bridge) or the setting does not exist.
+Variant ai_get_setting(const String &p_name, const Variant &p_default = Variant());
+
+// True when p_path is inside the opened project (res://, user://, or an absolute path under the project
+// folder). Such files are controlled by the project, so they must not configure the module.
+bool ai_is_project_path(const String &p_path);
+// Same, for the project in p_project_dir (absolute path; empty: only res:// and user:// count).
+bool ai_is_project_path_of(const String &p_path, const String &p_project_dir);
+
 #ifdef TOOLS_ENABLED
+class EditorSettings;
+// ai_get_setting() on a given settings object instead of the singleton (tests).
+Variant ai_get_setting_from(const EditorSettings *p_settings, const String &p_name, const Variant &p_default = Variant());
+
 // Registers every "ai_assistant/*" editor setting with its default and hint. Called by the plugin.
 void ai_register_editor_settings();
 #endif
