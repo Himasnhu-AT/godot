@@ -51,6 +51,18 @@ The in-editor agent can also use tools from other MCP servers. List them in
 ```
 Their tools appear as `mcp__<server>__<tool>` and always ask for approval.
 
+### 4. Playtesting: let an AI play the game
+`--ai-verify <probe.gd>` runs a project as a real game (renderer on, window parked off-screen and never focused, mouse
+never captured, silent audio, `user://` isolated) with a probe script at `/root/SummerProbe` that saves frames, sends
+input and writes `results.json`; every engine error lands in `errors_seen`. The run always ends by itself.
+
+```sh
+GODOT_BIN=bin/godot.macos.editor.dev.arm64 misc/ai_verify/run_verify.sh --project /path/to/game my_probe.gd
+```
+
+Summer Engine projects work unchanged: `--summer-verify*` is an alias, so `SUMMER_BIN=<this binary> bash
+tests/autopilot/run.sh` runs their autopilot. See [`misc/ai_verify/README.md`](misc/ai_verify/README.md).
+
 ## Building (macOS)
 ```sh
 memgate -- scons platform=macos target=editor dev_build=yes tests=yes vulkan=no accesskit=no angle=no -j6

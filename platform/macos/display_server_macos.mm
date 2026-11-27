@@ -1387,6 +1387,10 @@ bool DisplayServerMacOS::update_mouse_wrap(WindowData &p_wd, NSPoint &r_delta, N
 void DisplayServerMacOS::warp_mouse(const Point2i &p_position) {
 	_THREAD_SAFE_METHOD_
 
+	if (windows.has(DisplayServerEnums::MAIN_WINDOW_ID) && windows[DisplayServerEnums::MAIN_WINDOW_ID].no_focus && ![NSApp isActive]) {
+		return; // An app whose main window can't take focus never moves the user's cursor while it's in the background.
+	}
+
 	if (mouse_mode != DisplayServerEnums::MOUSE_MODE_CAPTURED) {
 		DisplayServerEnums::WindowID window_id = _get_focused_window_or_popup();
 		if (!windows.has(window_id)) {
@@ -1833,7 +1837,8 @@ DisplayServerEnums::WindowID DisplayServerMacOS::create_sub_window(DisplayServer
 void DisplayServerMacOS::show_window(DisplayServerEnums::WindowID p_id) {
 	WindowData &wd = windows[p_id];
 
-	if (p_id == DisplayServerEnums::MAIN_WINDOW_ID) {
+	if (p_id == DisplayServerEnums::MAIN_WINDOW_ID && !wd.no_focus) {
+		// A main window that must not take focus doesn't activate the app (and steal focus) either.
 		[GodotApp activateApplication];
 	}
 

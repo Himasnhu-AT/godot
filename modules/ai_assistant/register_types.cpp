@@ -32,6 +32,7 @@
 
 #include "mcp/mcp_client.h"
 #include "mcp/mcp_stdio_bridge.h"
+#include "runtime/ai_verify_runner.h"
 
 #include "core/ai_ops_executor.h"
 #include "core/ai_tool_registry.h"
@@ -66,6 +67,8 @@ void initialize_ai_assistant_module(ModuleInitializationLevel p_level) {
 
 void uninitialize_ai_assistant_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+		// Writes the --ai-verify fallback results.json (if the probe left none) once the game has shut down.
+		AIVerifyRunner::shutdown();
 		// Stdio MCP servers stop in the background after their client closes; wait for the last ones.
 		MCPStdioTransport::finish_shutdowns();
 		if (ops_executor) {
