@@ -171,10 +171,20 @@ Error AIConversation::save(const String &p_project_hash) const {
 		ERR_FAIL_COND_V_MSG(err != OK, err, "Could not create the AI conversations folder.");
 	}
 	const String path = dir.path_join(id + ".json");
+	// Owner-only, like the credentials: conversations can hold code and project details. FileAccess writes to a
+	// temporary file that takes the permissions of the existing one, so restrict the file while it is empty.
+	const BitField<FileAccess::UnixPermissionFlags> owner_rw = FileAccess::UNIX_READ_OWNER | FileAccess::UNIX_WRITE_OWNER;
 	Error err = OK;
+	if (!FileAccess::exists(path)) {
+		Ref<FileAccess> empty = FileAccess::open(path, FileAccess::WRITE, &err);
+		ERR_FAIL_COND_V_MSG(empty.is_null(), err, "Could not save AI conversation.");
+	}
+	FileAccess::set_unix_permissions(path, owner_rw);
 	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE, &err);
 	ERR_FAIL_COND_V_MSG(f.is_null(), err, "Could not save AI conversation.");
 	f->store_string(JSON::stringify(to_dict(), "\t", false));
+	f.unref();
+	FileAccess::set_unix_permissions(path, owner_rw);
 	return OK;
 }
 

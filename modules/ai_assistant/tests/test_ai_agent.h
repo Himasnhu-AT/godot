@@ -40,6 +40,7 @@
 #include "support/mock_provider.h"
 #include "support/temp_data_dir.h"
 
+#include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "tests/test_macros.h"
@@ -487,6 +488,25 @@ TEST_CASE("[AI][Conversation] Save and load round trip keeps messages, title and
 	CHECK(String(Dictionary(listed[0])["id"]) == conv->get_id());
 	CHECK(AIConversation::list_conversations("otherproject").is_empty());
 }
+
+#ifdef UNIX_ENABLED
+TEST_CASE("[AI][Conversation] Saved conversation file is readable by its owner only") {
+	// Arrange
+	AITempDataDir data_dir("conversation_permissions");
+	Ref<AIConversation> conv;
+	conv.instantiate();
+	conv->add_message(AIMessage::make_user_text("private project details"));
+
+	// Act
+	const Error err = conv->save("testproject");
+	const String path = AIConversation::get_conversations_dir("testproject").path_join(conv->get_id() + ".json");
+	const int64_t perms = int64_t(FileAccess::get_unix_permissions(path)) & 0777;
+
+	// Assert
+	CHECK(err == OK);
+	CHECK(perms == 0600);
+}
+#endif
 
 TEST_CASE("[AI][Conversation] Ids that could escape the folder are rejected") {
 	// Arrange

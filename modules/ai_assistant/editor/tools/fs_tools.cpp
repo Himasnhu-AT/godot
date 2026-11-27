@@ -230,6 +230,15 @@ static AIToolResult _project_set_setting(const Dictionary &p_args) {
 	if (name.is_empty() || !name.contains("/") || name.begins_with("/") || name.contains("..")) {
 		return AIToolResult::error("'name' must be a setting path like 'application/config/name'.");
 	}
+	// Autoloads and editor plugins run code; editor overrides and ai_assistant/* would change the user's editor
+	// settings (and could undo the approval policy). Only the user may change them, in the editor.
+	const String lower = name.to_lower();
+	static const char *refused_prefixes[] = { "autoload/", "editor_plugins/", "editor_overrides/", "ai_assistant/" };
+	for (const char *prefix : refused_prefixes) {
+		if (lower.begins_with(prefix)) {
+			return AIToolResult::error("Refused: '" + name + "' can only be changed by the user (settings under '" + String(prefix) + "' run code or change editor settings).");
+		}
+	}
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	const Variant json = p_args.get("value", Variant());
 	Variant value = json;

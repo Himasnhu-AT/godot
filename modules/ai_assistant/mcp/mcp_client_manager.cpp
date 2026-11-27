@@ -38,10 +38,6 @@
 #include "core/io/file_access.h"
 #include "core/io/json.h"
 
-#ifdef TOOLS_ENABLED
-#include "editor/settings/editor_settings.h"
-#endif
-
 MCPClientManager *MCPClientManager::singleton = nullptr;
 
 void MCPClientManager::_bind_methods() {
@@ -52,15 +48,14 @@ String MCPClientManager::get_config_path() const {
 	if (!config_path_override.is_empty()) {
 		return config_path_override;
 	}
-#ifdef TOOLS_ENABLED
-	EditorSettings *es = EditorSettings::get_singleton();
-	if (es && es->has_setting(AI_SETTING_MCP_CLIENT_CONFIG_PATH)) {
-		const String path = String(es->get_setting(AI_SETTING_MCP_CLIENT_CONFIG_PATH)).strip_edges();
-		if (!path.is_empty()) {
+	const String path = String(ai_get_setting(AI_SETTING_MCP_CLIENT_CONFIG_PATH, String())).strip_edges();
+	if (!path.is_empty()) {
+		// The config lists commands to start: a file the opened project controls must never provide it.
+		if (!ai_is_project_path(path)) {
 			return path;
 		}
+		WARN_PRINT_ONCE(vformat("MCP client config \"%s\" is inside the project and is ignored: keep it outside the project folder. Using the default config instead.", path));
 	}
-#endif
 	return ai_get_data_dir().path_join("mcp_servers.json");
 }
 
@@ -68,13 +63,7 @@ bool MCPClientManager::_trust_read_only_hints() const {
 	if (trust_hints_override >= 0) {
 		return trust_hints_override > 0;
 	}
-#ifdef TOOLS_ENABLED
-	EditorSettings *es = EditorSettings::get_singleton();
-	if (es && es->has_setting(AI_SETTING_MCP_CLIENT_TRUST_READ_ONLY_HINTS)) {
-		return bool(es->get_setting(AI_SETTING_MCP_CLIENT_TRUST_READ_ONLY_HINTS));
-	}
-#endif
-	return false;
+	return bool(ai_get_setting(AI_SETTING_MCP_CLIENT_TRUST_READ_ONLY_HINTS, false));
 }
 
 String MCPClientManager::expand_vars(const String &p_text) {
@@ -457,12 +446,7 @@ Ref<MCPClient> MCPClientManager::get_client(const String &p_name) const {
 }
 
 MCPClientManager::MCPClientManager() {
-	singleton = this;
-#ifdef TOOLS_ENABLED
-	if (EditorSettings::get_singleton()) {
-		EDITOR_DEF(AI_SETTING_MCP_CLIENT_TRUST_READ_ONLY_HINTS, false);
-	}
-#endif
+	singleton = this; // AI_SETTING_MCP_CLIENT_TRUST_READ_ONLY_HINTS is registered by ai_register_editor_settings().
 }
 
 MCPClientManager::~MCPClientManager() {

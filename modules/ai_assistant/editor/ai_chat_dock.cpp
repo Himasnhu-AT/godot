@@ -343,7 +343,7 @@ void AIChatDock::_update_provider_list() {
 	for (int i = 0; i < count; i++) {
 		const AIProviderPreset &preset = presets[i];
 		String text = preset.display_name;
-		const bool needs_key = preset.env_var[0] != 0;
+		const bool needs_key = ai_provider_requires_key(preset);
 		if (needs_key && !AICredentials::has_api_key(preset.id)) {
 			text += " " + TTR("(no key)");
 		}
@@ -353,7 +353,13 @@ void AIChatDock::_update_provider_list() {
 		} else {
 			provider_option->set_item_text(i, text);
 		}
-		provider_option->set_item_tooltip(i, needs_key ? vformat(TTR("Key: %s"), AICredentials::has_api_key(preset.id) ? TTR("available") : TTR("not set")) : TTR("No key needed"));
+		String tooltip = TTR("No key needed");
+		if (needs_key) {
+			tooltip = vformat(TTR("Key: %s"), AICredentials::has_api_key(preset.id) ? TTR("available") : TTR("not set"));
+		} else if (preset.env_var[0] != 0) {
+			tooltip = vformat(TTR("Key (optional): %s"), AICredentials::has_api_key(preset.id) ? TTR("available") : TTR("not set"));
+		}
+		provider_option->set_item_tooltip(i, tooltip);
 		if (selected_provider == preset.id) {
 			provider_option->select(i);
 		}
@@ -367,7 +373,7 @@ void AIChatDock::_provider_selected(int p_index) {
 	if (es) {
 		es->set_project_metadata("ai_assistant", "provider", selected_provider);
 		const String model_setting = String(AI_SETTING_PROVIDERS_PREFIX) + selected_provider + "/model";
-		model_edit->set_text(es->has_setting(model_setting) ? String(es->get_setting(model_setting)) : String());
+		model_edit->set_text(ai_get_setting(model_setting, String()));
 	}
 	_update_empty_state();
 }
@@ -379,6 +385,10 @@ void AIChatDock::_new_chat() {
 	_save_conversation();
 	conversation.instantiate();
 	session->set_conversation(conversation);
+	if (AIOpsExecutor::get_singleton()) {
+		// "Approve for session" lasts for one chat.
+		AIOpsExecutor::get_singleton()->clear_session_grants("chat");
+	}
 	_clear_transcript();
 	input->grab_focus();
 }
@@ -493,7 +503,7 @@ void AIChatDock::_update_empty_state() {
 	}
 	String text = TTR("Ask about your project, or ask the assistant to make changes. It can inspect the scene tree, edit nodes and write scripts. Scene edits can be undone.");
 	const AIProviderPreset *preset = ai_find_provider_preset(_get_selected_provider());
-	if (preset && preset->env_var[0] != 0 && !AICredentials::has_api_key(preset->id)) {
+	if (preset && ai_provider_requires_key(*preset) && !AICredentials::has_api_key(preset->id)) {
 		text += "\n\n" + vformat(TTR("No API key for %s yet. Add one in the settings, or set the %s environment variable."), preset->display_name, preset->env_var);
 	}
 	empty_label->set_text(text);
@@ -778,10 +788,7 @@ void AIChatDock::_send() {
 	}
 	session->set_provider(provider);
 	session->set_system_prompt(AISystemPrompt::build_for_editor());
-	EditorSettings *es = EditorSettings::get_singleton();
-	if (es && es->has_setting(AI_SETTING_MAX_TURNS)) {
-		session->set_max_turns(es->get_setting(AI_SETTING_MAX_TURNS));
-	}
+	session->set_max_turns(ai_get_setting(AI_SETTING_MAX_TURNS, session->get_max_turns()));
 	if (session->get_conversation() != conversation) {
 		session->set_conversation(conversation);
 	}
@@ -1053,13 +1060,13 @@ void AIChatDock::_notification(int p_what) {
 		case NOTIFICATION_ENTER_TREE: {
 			EditorSettings *es = EditorSettings::get_singleton();
 			if (selected_provider.is_empty() && es) {
-				const String fallback = es->has_setting(AI_SETTING_DEFAULT_PROVIDER) ? String(es->get_setting(AI_SETTING_DEFAULT_PROVIDER)) : String("anthropic");
+				const String fallback = ai_get_setting(AI_SETTING_DEFAULT_PROVIDER, "anthropic");
 				selected_provider = es->get_project_metadata("ai_assistant", "provider", fallback);
 				if (!ai_find_provider_preset(selected_provider)) {
 					selected_provider = "anthropic";
 				}
 				const String model_setting = String(AI_SETTING_PROVIDERS_PREFIX) + selected_provider + "/model";
-				model_edit->set_text(es->has_setting(model_setting) ? String(es->get_setting(model_setting)) : String());
+				model_edit->set_text(ai_get_setting(model_setting, String()));
 			}
 			_update_provider_list();
 			_update_processing();
@@ -1094,7 +1101,7 @@ void AIChatDock::_notification(int p_what) {
 			EditorSettings *es = EditorSettings::get_singleton();
 			const String model_setting = String(AI_SETTING_PROVIDERS_PREFIX) + _get_selected_provider() + "/model";
 			if (es && es->check_changed_settings_in_group(model_setting) && !session->is_running()) {
-				model_edit->set_text(es->get_setting(model_setting));
+				model_edit->set_text(ai_get_setting(model_setting, String()));
 			}
 		} break;
 	}

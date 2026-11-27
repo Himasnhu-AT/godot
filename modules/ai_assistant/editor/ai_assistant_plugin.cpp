@@ -40,6 +40,7 @@
 #include "ai_chat_dock.h"
 #include "tools/ai_editor_tools.h"
 
+#include "core/config/engine.h"
 #include "editor/editor_log.h"
 #include "editor/editor_node.h"
 #include "editor/settings/editor_settings.h"
@@ -69,7 +70,7 @@ void AIAssistantPlugin::_notification(int p_what) {
 				_apply_settings();
 			}
 			if (started && mcp_clients && EditorSettings::get_singleton()->check_changed_settings_in_group("ai_assistant/mcp_client")) {
-				if (bool(EDITOR_GET(AI_SETTING_MCP_CLIENT_ENABLED))) {
+				if (bool(ai_get_setting(AI_SETTING_MCP_CLIENT_ENABLED, false)) && !Engine::get_singleton()->is_recovery_mode_hint()) {
 					mcp_clients->reload();
 				} else {
 					mcp_clients->stop_all();
@@ -88,7 +89,13 @@ void AIAssistantPlugin::_start() {
 	AIToolRegistry::get_singleton()->register_tool(memnew(AIEchoTool));
 	ai_register_editor_tools();
 	_apply_settings();
-	if (mcp_clients && bool(EDITOR_GET(AI_SETTING_MCP_CLIENT_ENABLED))) {
+	if (Engine::get_singleton()->is_recovery_mode_hint()) {
+		// Recovery mode runs no project or external code: no MCP server (external agents could run the
+		// game) and no MCP client servers (commands started on open).
+		EditorNode::get_log()->add_message("--- AI Assistant: MCP server and MCP clients are disabled in recovery mode ---", EditorLog::MSG_TYPE_EDITOR);
+		return;
+	}
+	if (mcp_clients && bool(ai_get_setting(AI_SETTING_MCP_CLIENT_ENABLED, false))) {
 		mcp_clients->reload();
 	}
 }
@@ -111,7 +118,7 @@ void AIAssistantPlugin::_stop() {
 }
 
 void AIAssistantPlugin::_apply_settings() {
-	AIOpsExecutor::get_singleton()->set_approval_mode(AIApprovalPolicy::mode_from_string(EDITOR_GET(AI_SETTING_APPROVAL_MODE)));
+	AIOpsExecutor::get_singleton()->set_approval_mode(AIApprovalPolicy::mode_from_string(ai_get_setting(AI_SETTING_APPROVAL_MODE, "auto_undoable")));
 	_update_mcp_server();
 }
 
@@ -119,8 +126,8 @@ void AIAssistantPlugin::_update_mcp_server() {
 	if (!mcp_server) {
 		return;
 	}
-	const bool want = MCPServer::port_override > 0 || bool(EDITOR_GET(AI_SETTING_MCP_SERVER_ENABLED));
-	const int port = MCPServer::port_override > 0 ? MCPServer::port_override : int(EDITOR_GET(AI_SETTING_MCP_SERVER_PORT));
+	const bool want = !Engine::get_singleton()->is_recovery_mode_hint() && (MCPServer::port_override > 0 || bool(ai_get_setting(AI_SETTING_MCP_SERVER_ENABLED, false)));
+	const int port = MCPServer::port_override > 0 ? MCPServer::port_override : int(ai_get_setting(AI_SETTING_MCP_SERVER_PORT, AI_MCP_DEFAULT_PORT));
 	if (mcp_server->is_running() && (!want || mcp_server->get_port() != port)) {
 		mcp_server->stop();
 		EditorNode::get_log()->add_message("--- MCP server stopped ---", EditorLog::MSG_TYPE_EDITOR);

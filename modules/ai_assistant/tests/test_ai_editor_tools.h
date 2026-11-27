@@ -36,6 +36,7 @@
 #include "../editor/tools/ai_editor_tools.h"
 #include "../editor/tools/ai_tool_context.h"
 
+#include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/undo_redo.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -481,6 +482,38 @@ TEST_CASE("[AI][EditorTools][SceneTree] Editor-only tools fail with a clear mess
 	CHECK(shot_calls == 1);
 	CHECK(_is_error(shot));
 	CHECK(String(shot["text"]).contains("editor"));
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] project_set_setting refuses autoloads, editor overrides and AI settings") {
+	// Arrange
+	EditorToolsFixture f;
+	const char *names[] = { "autoload/Evil", "editor_overrides/ai_assistant/agent/approval_mode", "ai_assistant/agent/approval_mode", "editor_plugins/enabled" };
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	int refused = 0;
+	int changed = 0;
+
+	for (const char *name : names) {
+		Dictionary args;
+		args["name"] = name;
+		args["value"] = "*res://evil.gd";
+
+		// Act
+		f.probe.done_calls = 0;
+		f.executor->submit("project_set_setting", args, "test", callable_mp(&f.probe, &ToolProbe::on_done));
+		f.executor->poll(1000000);
+		if (f.probe.done_calls == 0) {
+			f.executor->resolve_approval(f.probe.last_approval_id, true);
+		}
+		refused += (_is_error(f.probe.last_result) && String(f.probe.last_result["text"]).contains("Refused")) ? 1 : 0;
+		if (ps->has_setting(name)) {
+			changed++;
+			ps->set_setting(name, Variant());
+		}
+	}
+
+	// Assert
+	CHECK(refused == 4);
+	CHECK(changed == 0);
 }
 
 } // namespace TestAIEditorTools
