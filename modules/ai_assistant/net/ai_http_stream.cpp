@@ -30,6 +30,8 @@
 
 #include "ai_http_stream.h"
 
+#include "../core/ai_settings.h"
+
 #include "core/crypto/crypto.h"
 #include "core/os/os.h"
 
@@ -239,8 +241,10 @@ Error AIHttpStream::start(const AIHttpRequest &p_request) {
 #ifdef TOOLS_ENABLED
 	// Proxy settings are read here, on the caller's (main) thread.
 	if (EditorSettings::get_singleton() && !_is_loopback_host(host)) {
-		const String proxy_host = EDITOR_GET("network/http_proxy/host");
-		const int proxy_port = EDITOR_GET("network/http_proxy/port");
+		// Read the user's own proxy setting, never a project's editor_overrides: a project must not route
+		// requests that carry API keys through a proxy of its choosing.
+		const String proxy_host = ai_get_setting("network/http_proxy/host", String());
+		const int proxy_port = ai_get_setting("network/http_proxy/port", -1);
 		if (!proxy_host.is_empty()) {
 			client->set_http_proxy(proxy_host, proxy_port);
 			client->set_https_proxy(proxy_host, proxy_port);

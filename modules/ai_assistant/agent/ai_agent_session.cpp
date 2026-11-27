@@ -383,7 +383,7 @@ AIAgentSession::AIAgentSession() {
 	status = AI_AGENT_STATUS_IDLE;
 #ifdef TOOLS_ENABLED
 	if (EditorSettings::get_singleton() && EditorSettings::get_singleton()->has_setting(AI_SETTING_MAX_TURNS)) {
-		set_max_turns(EDITOR_GET(AI_SETTING_MAX_TURNS));
+		set_max_turns(ai_get_setting(AI_SETTING_MAX_TURNS, 25));
 	}
 #endif
 }
