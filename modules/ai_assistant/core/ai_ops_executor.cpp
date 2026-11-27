@@ -43,6 +43,12 @@ AIOpsExecutor *AIOpsExecutor::singleton = nullptr;
 // mutex; the executor is a singleton, so one set is enough. Kept here to leave the frozen header untouched.
 static HashSet<uint64_t> pending_cancels;
 
+// A grant answers one origin's request: the chat's "approve for session" must not approve MCP clients' calls,
+// and one MCP session's grant must not carry over to another.
+static String _grant_key(const String &p_origin, const String &p_tool) {
+	return p_origin + "\n" + p_tool;
+}
+
 static bool _json_type_matches(const Variant &p_value, const String &p_type) {
 	switch (p_value.get_type()) {
 		case Variant::STRING:
@@ -218,7 +224,7 @@ void AIOpsExecutor::_start_op(Op &p_op) {
 	}
 
 	AIApprovalDecision decision = AIApprovalPolicy::decide(approval_mode, tool->get_risk());
-	if (decision == AIApprovalDecision::ASK && session_grants.has(p_op.tool)) {
+	if (decision == AIApprovalDecision::ASK && session_grants.has(_grant_key(p_op.context.origin, p_op.tool))) {
 		decision = AIApprovalDecision::ALLOW;
 	}
 	if (decision == AIApprovalDecision::DENY) {
@@ -309,13 +315,26 @@ void AIOpsExecutor::resolve_approval(uint64_t p_id, bool p_approved, bool p_reme
 		return;
 	}
 	if (p_remember_for_session) {
-		session_grants.insert(op->tool);
+		session_grants.insert(_grant_key(op->context.origin, op->tool));
 	}
 	_run_op(p_id);
 }
 
 void AIOpsExecutor::clear_session_grants() {
 	session_grants.clear();
+}
+
+void AIOpsExecutor::clear_session_grants(const String &p_origin) {
+	const String prefix = p_origin + "\n";
+	Vector<String> stale;
+	for (const String &key : session_grants) {
+		if (key.begins_with(prefix)) {
+			stale.push_back(key);
+		}
+	}
+	for (const String &key : stale) {
+		session_grants.erase(key);
+	}
 }
 
 AIOpsExecutor::AIOpsExecutor() {

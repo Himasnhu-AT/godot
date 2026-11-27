@@ -175,6 +175,55 @@ TEST_CASE("[AI][Executor] Remember for session skips the next approval of the sa
 	CHECK(f.probe.done_calls == 2);
 }
 
+TEST_CASE("[AI][Executor] Session grant from one origin does not approve calls from another origin") {
+	// Arrange
+	ExecutorFixture f;
+	Dictionary args;
+	args["path"] = "res://x.txt";
+	const uint64_t chat_call = f.executor->submit("test_exec_write", args, "chat", callable_mp(&f.probe, &ExecutorProbe::on_done));
+	f.executor->poll(1000000);
+	f.executor->resolve_approval(chat_call, true, true);
+
+	// Act
+	f.executor->submit("test_exec_write", args, "mcp:session1", callable_mp(&f.probe, &ExecutorProbe::on_done));
+	f.executor->poll(1000000);
+	f.executor->submit("test_exec_write", args, "chat", callable_mp(&f.probe, &ExecutorProbe::on_done));
+	f.executor->poll(1000000);
+
+	// Assert
+	CHECK(f.probe.approval_calls == 2); // The chat call and the MCP call; the second chat call is granted.
+	CHECK(String(f.probe.last_approval_info["origin"]) == "mcp:session1");
+	CHECK(f.write_tool->runs == 2);
+}
+
+TEST_CASE("[AI][Executor] Clearing one origin's grants keeps the other origins' grants") {
+	// Arrange
+	ExecutorFixture f;
+	Dictionary args;
+	args["path"] = "res://x.txt";
+	const String origins[] = { "chat", "mcp:session1" };
+	for (const String &origin : origins) {
+		const uint64_t id = f.executor->submit("test_exec_write", args, origin, callable_mp(&f.probe, &ExecutorProbe::on_done));
+		f.executor->poll(1000000);
+		f.executor->resolve_approval(id, true, true);
+	}
+	const int approvals_before = f.probe.approval_calls;
+
+	// Act
+	f.executor->clear_session_grants("chat");
+	f.executor->submit("test_exec_write", args, "mcp:session1", callable_mp(&f.probe, &ExecutorProbe::on_done));
+	f.executor->poll(1000000);
+	const int approvals_after_mcp = f.probe.approval_calls;
+	f.executor->submit("test_exec_write", args, "chat", callable_mp(&f.probe, &ExecutorProbe::on_done));
+	f.executor->poll(1000000);
+
+	// Assert
+	CHECK(approvals_before == 2);
+	CHECK(approvals_after_mcp == 2); // Still granted for the MCP session.
+	CHECK(f.probe.approval_calls == 3); // The chat must ask again.
+	CHECK(String(f.probe.last_approval_info["origin"]) == "chat");
+}
+
 TEST_CASE("[AI][Executor] Unanswered approval times out with an error") {
 	// Arrange
 	ExecutorFixture f;

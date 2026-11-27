@@ -36,6 +36,7 @@
 #include "../mcp/mcp_protocol.h"
 
 #include "core/io/json.h"
+#include "core/object/callable_mp.h"
 #include "tests/test_macros.h"
 
 namespace TestMCPProtocol {
@@ -292,6 +293,53 @@ TEST_CASE("[AI][MCPProtocol] Ended session no longer accepts requests") {
 	// Assert
 	CHECK(ended);
 	CHECK(r.http_status == 404);
+}
+
+class GrantProbe : public Object {
+public:
+	int approval_calls = 0;
+	uint64_t last_approval_id = 0;
+	void on_approval(uint64_t p_id, const Dictionary &p_info) {
+		approval_calls++;
+		last_approval_id = p_id;
+	}
+};
+
+class GrantWriteTool : public AITool {
+public:
+	virtual String get_name() const override { return "test_grant_write"; }
+	virtual AIRisk get_risk() const override { return AIRisk::WRITE_FS; }
+	virtual AIToolResult execute(const Dictionary &p_args, const AIToolContext &p_context) override { return AIToolResult::ok("written"); }
+};
+
+TEST_CASE("[AI][MCPProtocol] Ending a session forgets its approve-for-session grants") {
+	// Arrange
+	AIOpsExecutor *executor = AIOpsExecutor::get_singleton();
+	AIToolRegistry::get_singleton()->register_tool(memnew(GrantWriteTool));
+	executor->set_approval_mode(AIApprovalMode::AUTO_UNDOABLE);
+	GrantProbe probe;
+	const Callable on_approval = callable_mp(&probe, &GrantProbe::on_approval);
+	executor->connect(SNAME("approval_requested"), on_approval);
+	MCPProtocol protocol;
+	const String session = open_session(protocol);
+	const String origin = "mcp:" + session;
+	executor->submit("test_grant_write", Dictionary(), origin);
+	executor->poll(1000000);
+	executor->resolve_approval(probe.last_approval_id, true, true);
+
+	// Act
+	protocol.end_session(session);
+	executor->submit("test_grant_write", Dictionary(), origin);
+	executor->poll(1000000);
+	const int approvals = probe.approval_calls;
+	executor->resolve_approval(probe.last_approval_id, false);
+
+	// Assert
+	CHECK(approvals == 2);
+
+	executor->disconnect(SNAME("approval_requested"), on_approval);
+	executor->clear_session_grants();
+	AIToolRegistry::get_singleton()->unregister_tool("test_grant_write");
 }
 
 } // namespace TestMCPProtocol
