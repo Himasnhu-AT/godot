@@ -55,12 +55,16 @@ public:
 
 	static Node *get_scene_root();
 	// Resolves a node path relative to the scene root. "." or "" is the root itself; a path may also start
-	// with the root's name ("Main/Player") or be absolute inside the scene ("/root/Main/Player").
+	// with the root's name ("Main/Player") or be absolute as in the running game ("/root/Main/Player", where
+	// "Main" must be the scene root's name).
 	static Node *find_node(const String &p_path, String *r_error = nullptr);
 	// Path of p_node relative to the scene root ("." for the root).
 	static String get_node_path(const Node *p_node);
 	// Whether p_node is saved with the edited scene (the root, or owned by it or by an editable instance).
 	static bool is_node_in_scene(const Node *p_node);
+	// Empty when tools may change p_node, otherwise a message for the model. Nodes of an instanced scene are editable
+	// only with Editable Children; p_structural (rename, move, delete) also refuses those, as the editor does.
+	static String check_node_editable(const Node *p_node, bool p_structural = false);
 
 	// Undo/redo. Action names get the "AI: " prefix. p_context selects the history (scene or global).
 	static void create_action(const String &p_name, Object *p_context = nullptr);
@@ -89,7 +93,8 @@ public:
 	static Vector<Node *> get_selected_nodes();
 	static void set_selection(const Vector<Node *> &p_nodes);
 
-	// Paths. Accepts only "res://" paths that stay inside the project and outside "res://.godot/". On success
+	// Paths. Accepts only "res://" paths that stay inside the project and outside "res://.godot/" (any case), and
+	// none of whose existing components is a symbolic link. On success
 	// r_path is the normalized path ("res://a/b.gd"). An empty string means the path is acceptable.
 	static String validate_res_path(const String &p_path, String &r_path);
 	// Tells the editor's filesystem dock that p_path changed (no-op without the editor).

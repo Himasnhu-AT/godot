@@ -31,6 +31,7 @@
 #pragma once
 
 #include "../editor/tools/ai_variant_json.h"
+#include "support/temp_project_dir.h"
 
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
@@ -195,6 +196,91 @@ TEST_CASE("[AI][VariantJSON][SceneTree] Non-resource class or wrong resource typ
 	CHECK_FALSE(err_wrong.is_empty());
 	CHECK_FALSE(err_missing.is_empty());
 	memdelete(mi);
+}
+
+TEST_CASE("[AI][VariantJSON][SceneTree] The script property is refused, inline or nested in a resource") {
+	// Arrange
+	Node *node = memnew(Node);
+	MeshInstance3D *mi = memnew(MeshInstance3D);
+	Dictionary script;
+	script["type"] = "GDScript";
+	script["source_code"] = "extends Node\n";
+	Dictionary mesh;
+	mesh["type"] = "BoxMesh";
+	mesh["script"] = script;
+	Variant value;
+
+	// Act
+	const String err_node = ai_json_to_property(node, "script", script, value);
+	const String err_null = ai_json_to_property(node, "script", Variant(), value);
+	const String err_nested = ai_json_to_property(mi, "mesh", mesh, value);
+
+	// Assert
+	CHECK_FALSE(err_node.is_empty());
+	CHECK_FALSE(err_null.is_empty());
+	CHECK_FALSE(err_nested.is_empty());
+	memdelete(mi);
+	memdelete(node);
+}
+
+TEST_CASE("[AI][VariantJSON] Inline Script, GDExtension and PackedScene resources are refused") {
+	// Arrange
+	Dictionary gdscript;
+	gdscript["type"] = "GDScript";
+	Dictionary gdextension;
+	gdextension["type"] = "GDExtension";
+	Dictionary packed_scene;
+	packed_scene["type"] = "PackedScene";
+	Dictionary material;
+	material["type"] = "StandardMaterial3D";
+	Variant value;
+
+	// Act
+	const String err_script = ai_json_to_variant(gdscript, Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "Resource", value);
+	const String err_untyped = ai_json_to_variant(gdscript, Variant::OBJECT, PROPERTY_HINT_NONE, String(), value);
+	const String err_extension = ai_json_to_variant(gdextension, Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "Resource", value);
+	const String err_scene = ai_json_to_variant(packed_scene, Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "PackedScene", value);
+	const String err_material = ai_json_to_variant(material, Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "Material", value);
+
+	// Assert
+	CHECK_FALSE(err_script.is_empty());
+	CHECK_FALSE(err_untyped.is_empty());
+	CHECK_FALSE(err_extension.is_empty());
+	CHECK_FALSE(err_scene.is_empty());
+	CHECK(err_material.is_empty());
+}
+
+TEST_CASE("[AI][VariantJSON] Script-typed properties are refused") {
+	// Arrange
+	Variant value;
+
+	// Act
+	const String err_typed = ai_json_to_variant(Variant(), Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "Script", value);
+	const String err_subclass = ai_json_to_variant(Variant(), Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "Texture2D,GDScript", value);
+
+	// Assert
+	CHECK_FALSE(err_typed.is_empty());
+	CHECK_FALSE(err_subclass.is_empty());
+}
+
+TEST_CASE("[AI][VariantJSON][SceneTree] A res:// script is refused as a resource or Variant value") {
+	// Arrange
+	AITempProjectDir project("variant_json_script");
+	project.write_file("ai_vj_script.gd", "extends Node\n");
+	Node *node = memnew(Node);
+	node->set_meta("payload", Ref<Resource>(memnew(Resource)));
+	Variant value;
+
+	// Act
+	ERR_PRINT_OFF; // GDScript is not compiled in unit tests.
+	const String err_resource = ai_json_to_variant("res://ai_vj_script.gd", Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "Resource", value);
+	const String err_meta = ai_json_to_property(node, "metadata/payload", "res://ai_vj_script.gd", value);
+	ERR_PRINT_ON;
+
+	// Assert
+	CHECK_FALSE(err_resource.is_empty());
+	CHECK_FALSE(err_meta.is_empty());
+	memdelete(node);
 }
 
 } // namespace TestAIVariantJSON

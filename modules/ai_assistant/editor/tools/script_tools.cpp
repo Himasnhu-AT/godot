@@ -358,7 +358,7 @@ void ai_append_script_tools(Vector<Ref<AITool>> &r_tools) {
 		props["path"] = ai_prop("string", "res:// path of the new script, e.g. res://player.gd.");
 		props["content"] = ai_prop("string", "Source code. Default: a minimal script extending base_type.");
 		props["base_type"] = ai_prop("string", "Class the default script extends (default Node).");
-		r_tools.push_back(AIFunctionTool::create("script_create", "Creates a new script file and reports its errors. Attach it with node_set_properties {\"script\": \"res://...\"}.",
+		r_tools.push_back(AIFunctionTool::create("script_create", "Creates a new script file and reports its errors. Attach it with node_attach_script.",
 				AITool::make_schema(props, { "path" }), AIRisk::WRITE_FS, &_script_create));
 	}
 	{
