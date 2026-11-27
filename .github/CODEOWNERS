@@ -523,3 +523,12 @@
 
 /thirdparty/                                  @godotengine/buildsystem
 /thirdparty/jolt_physics/                     @godotengine/buildsystem @godotengine/jolt-physics
+
+# Fork (Himasnhu-AT/godot): kept at the end of the file so upstream merges stay conflict-free.
+
+/modules/ai_assistant/                        @Himasnhu-AT
+/modules/ai_assistant/**/*.py                 @Himasnhu-AT @godotengine/buildsystem
+/modules/ai_assistant/**/SCsub                @Himasnhu-AT @godotengine/buildsystem
+/modules/ai_assistant/editor/                 @Himasnhu-AT @godotengine/editor
+/modules/ai_assistant/tests/                  @Himasnhu-AT @godotengine/tests
+/modules/ai_assistant/tests/**/*.py           @Himasnhu-AT @godotengine/tests @godotengine/buildsystem
