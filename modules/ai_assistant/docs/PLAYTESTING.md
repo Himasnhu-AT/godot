@@ -45,6 +45,8 @@ frozen, or still loading, the tool says so instead of hanging.
 ```
 
 - `hold_ms` defaults to 100 (50 for mouse buttons). A press and its release never land in the same frame.
+- `hold_frames` holds for a number of frames instead of milliseconds. Holds in ms follow the wall clock, so a game
+  running at 2 fps while it loads gets only a few frames of input; frame counts do not depend on the frame rate.
 - `"pressed": true` keeps an action, key or button held across the following steps (run forward while turning the
   camera); `"pressed": false` releases it. Anything still held is released at the end of the sequence.
 - Unknown actions are refused with the list of the game's actions, so a typo costs one call.
@@ -60,6 +62,9 @@ input. Pass `headless: false` to get a window you can screenshot; only do that w
 ## The play loop
 
 1. `game_run {wait_ready: true}`: the reply includes the scene, whether screenshots work, and the input actions.
+   "Ready" means the main scene is loaded and the bridge answers. Many games then run their own loading phase
+   (streamed worlds, loading screens) with the player disabled: wait until the player's `can_process` is true in
+   `game_get_properties` (and `game_status` shows a normal fps) before you send input.
 2. `game_get_tree {type: "CharacterBody3D"}` (or `name_contains: "player"`) to find the player and the camera. Keep
    the absolute paths it prints.
 3. `game_screenshot` (when `has_renderer` is true) and `game_get_properties {node_path: <player>}` to see the start state.
@@ -118,8 +123,22 @@ rule that frames exist only with a renderer (`settle()` before the first frame i
 for the next drawn frame), and the same advice to assert inequalities. Use the probe for repeatable checks in CI and
 the tools when an agent explores the game.
 
+## Example: Ironvale
+
+Ironvale (a large streamed open world) tested with these tools from a headless editor, headless game:
+
+- `game_run {wait_ready: true}` answered in under 1 s with the 11 actions (`move_forward`, `sprint`, `jump`,
+  `camera_left`...). The world is generated after that: the first `game_get_tree {type: "CharacterBody3D"}` found
+  nothing, a second one 2 s later found `/root/Ironvale/Player (IronvalePlayer)` and 16 horses.
+- The player stayed `process_mode: "disabled"` (`can_process: false`) behind the loading screen for about 10 s, at
+  1-2 fps; input sent then is lost. Once `can_process` was true (145 fps), `move_forward` for 1500 ms moved the player
+  6 m on the ground (`is_on_floor: true`), and sprint + forward + jump moved it again.
+- The camera is `/root/Ironvale/CameraRig/PitchPivot/SpringArm3D/Camera3D` (`ThirdPersonAdventureCamera`).
+
 ## Limits
 
 - One game at a time: with several instances (Debug > Run Multiple Instances), requests go to the first connected one.
-- `game_screenshot` needs a renderer; it captures the root viewport (what the window shows), not sub-viewports.
+- `game_screenshot` needs a renderer; it captures the root viewport (what the window shows), not sub-viewports. It has
+  only been exercised without a renderer (the clear error) and through its encoder in unit tests; a windowed run that
+  takes a real frame has not been verified yet.
 - A request answered while the game is stopped at a breakpoint times out; continue the game first.
