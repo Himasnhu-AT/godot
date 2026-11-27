@@ -31,14 +31,28 @@
 #include "../core/ai_credentials.h"
 #include "../core/ai_settings.h"
 #include "ai_provider.h"
+#include "provider_anthropic.h"
+#include "provider_gemini.h"
+#include "provider_openai_chat.h"
+#include "provider_openai_responses.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/settings/editor_settings.h"
 #endif
 
-// STUB (W0). W1 adds the concrete providers to create().
-
 Ref<AIProvider> AIProviderFactory::create(const String &p_api) {
+	if (p_api == AI_API_ANTHROPIC) {
+		return memnew(AIProviderAnthropic);
+	}
+	if (p_api == AI_API_OPENAI_RESPONSES) {
+		return memnew(AIProviderOpenAIResponses);
+	}
+	if (p_api == AI_API_OPENAI_CHAT) {
+		return memnew(AIProviderOpenAIChat);
+	}
+	if (p_api == AI_API_GEMINI) {
+		return memnew(AIProviderGemini);
+	}
 	return Ref<AIProvider>();
 }
 

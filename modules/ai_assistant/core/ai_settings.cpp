@@ -41,12 +41,12 @@
 // Default model ids are only defaults: users pick any model in the dock or the settings.
 static const AIProviderPreset provider_presets[] = {
 	{ "anthropic", "Anthropic (Claude)", AI_API_ANTHROPIC, "https://api.anthropic.com", "claude-sonnet-5-5", "ANTHROPIC_API_KEY" },
-	{ "openai", "OpenAI", AI_API_OPENAI_RESPONSES, "https://api.openai.com/v1", "gpt-5.1", "OPENAI_API_KEY" },
-	{ "gemini", "Google Gemini", AI_API_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro", "GEMINI_API_KEY" },
-	{ "kimi", "Moonshot Kimi", AI_API_OPENAI_CHAT, "https://api.moonshot.ai/v1", "kimi-k2-0905-preview", "MOONSHOT_API_KEY" },
-	{ "openrouter", "OpenRouter", AI_API_OPENAI_CHAT, "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5", "OPENROUTER_API_KEY" },
-	{ "deepseek", "DeepSeek", AI_API_OPENAI_CHAT, "https://api.deepseek.com/v1", "deepseek-chat", "DEEPSEEK_API_KEY" },
-	{ "ollama", "Ollama (local)", AI_API_OPENAI_CHAT, "http://127.0.0.1:11434/v1", "qwen3", "" },
+	{ "openai", "OpenAI", AI_API_OPENAI_RESPONSES, "https://api.openai.com/v1", "gpt-6.2-astra", "OPENAI_API_KEY" },
+	{ "gemini", "Google Gemini", AI_API_GEMINI, "https://generativelanguage.googleapis.com/v1beta", "gemini-4-carbon", "GEMINI_API_KEY" },
+	{ "kimi", "Moonshot Kimi", AI_API_OPENAI_CHAT, "https://api.moonshot.ai/v1", "kimi-k3.1-pro", "MOONSHOT_API_KEY" },
+	{ "openrouter", "OpenRouter", AI_API_OPENAI_CHAT, "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5.5", "OPENROUTER_API_KEY" },
+	{ "deepseek", "DeepSeek", AI_API_OPENAI_CHAT, "https://api.deepseek.com", "deepseek-v4-pro", "DEEPSEEK_API_KEY" },
+	{ "ollama", "Ollama (local)", AI_API_OPENAI_CHAT, "http://127.0.0.1:11434/v1", "qwen3.8", "" },
 	{ "custom", "Custom (OpenAI-compatible)", AI_API_OPENAI_CHAT, "http://127.0.0.1:8080/v1", "", "AI_CUSTOM_API_KEY" },
 };
 
