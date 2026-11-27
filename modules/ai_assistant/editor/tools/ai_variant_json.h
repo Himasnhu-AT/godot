@@ -43,6 +43,11 @@ String ai_json_to_variant(const Variant &p_json, Variant::Type p_type, PropertyH
 // Converts p_json for the property p_property of p_object. Fails when the property does not exist.
 String ai_json_to_property(Object *p_object, const StringName &p_property, const Variant &p_json, Variant &r_value);
 
+// Whether instances of p_class carry code that runs in the editor or the game (Script and its subclasses, such as
+// GDScript, CSharpScript and ScriptExtension, and GDExtension). Values of such classes are never accepted from JSON:
+// scripts are attached only with the node_attach_script tool, which asks for approval.
+bool ai_is_code_class(const StringName &p_class);
+
 // Finds a property in the object's property list (editor-visible or not).
 bool ai_get_property_info(Object *p_object, const StringName &p_property, PropertyInfo &r_info);
 

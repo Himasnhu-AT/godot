@@ -64,7 +64,8 @@ static void _list_dir(const String &p_dir, const String &p_pattern, bool p_recur
 	dirs.sort();
 	files.sort();
 	for (const String &dir : dirs) {
-		if (dir.begins_with(".")) {
+		// Symbolic links can point outside the project (validate_res_path refuses them too).
+		if (dir.begins_with(".") || da->is_link(dir)) {
 			continue;
 		}
 		const String path = p_dir.path_join(dir);
@@ -88,7 +89,7 @@ static void _list_dir(const String &p_dir, const String &p_pattern, bool p_recur
 	}
 	for (const String &file : files) {
 		const String ext = file.get_extension().to_lower();
-		if (file.begins_with(".") || ext == "import" || ext == "uid") {
+		if (file.begins_with(".") || ext == "import" || ext == "uid" || da->is_link(file)) {
 			continue;
 		}
 		if (!p_pattern.is_empty() && !file.matchn(p_pattern)) {

@@ -34,6 +34,7 @@
 
 #include "core/io/resource_loader.h"
 #include "core/object/class_db.h"
+#include "core/object/script_language.h"
 #include "core/templates/pair.h"
 #include "scene/main/node.h"
 #include "scene/resources/packed_scene.h"
@@ -95,6 +96,20 @@ static Node *_find_scene_node(const Dictionary &p_args, const String &p_key, AIT
 	Node *node = AIEditorToolContext::find_node(ai_arg_string(p_args, p_key), &err);
 	if (!node) {
 		r_error = AIToolResult::error(err);
+	}
+	return node;
+}
+
+// Like _find_scene_node, but also refuses nodes whose changes the scene could not save (see check_node_editable).
+static Node *_find_editable_node(const Dictionary &p_args, const String &p_key, bool p_structural, AIToolResult &r_error) {
+	Node *node = _find_scene_node(p_args, p_key, r_error);
+	if (!node) {
+		return nullptr;
+	}
+	const String err = AIEditorToolContext::check_node_editable(node, p_structural);
+	if (!err.is_empty()) {
+		r_error = AIToolResult::error(err);
+		return nullptr;
 	}
 	return node;
 }
@@ -181,7 +196,7 @@ static AIToolResult _add_node_undoable(Node *p_parent, Node *p_node, const Dicti
 
 static AIToolResult _node_add(const Dictionary &p_args) {
 	AIToolResult error;
-	Node *parent = _find_scene_node(p_args, "parent", error);
+	Node *parent = _find_editable_node(p_args, "parent", false, error);
 	if (!parent) {
 		return error;
 	}
@@ -202,7 +217,7 @@ static AIToolResult _node_add(const Dictionary &p_args) {
 
 static AIToolResult _node_instantiate_scene(const Dictionary &p_args) {
 	AIToolResult error;
-	Node *parent = _find_scene_node(p_args, "parent", error);
+	Node *parent = _find_editable_node(p_args, "parent", false, error);
 	if (!parent) {
 		return error;
 	}
@@ -238,7 +253,7 @@ static AIToolResult _node_instantiate_scene(const Dictionary &p_args) {
 
 static AIToolResult _node_set_properties(const Dictionary &p_args) {
 	AIToolResult error;
-	Node *node = _find_scene_node(p_args, "node_path", error);
+	Node *node = _find_editable_node(p_args, "node_path", false, error);
 	if (!node) {
 		return error;
 	}
@@ -272,7 +287,7 @@ static AIToolResult _node_set_properties(const Dictionary &p_args) {
 
 static AIToolResult _node_rename(const Dictionary &p_args) {
 	AIToolResult error;
-	Node *node = _find_scene_node(p_args, "node_path", error);
+	Node *node = _find_editable_node(p_args, "node_path", true, error);
 	if (!node) {
 		return error;
 	}
@@ -298,11 +313,11 @@ static AIToolResult _node_rename(const Dictionary &p_args) {
 
 static AIToolResult _node_reparent(const Dictionary &p_args) {
 	AIToolResult error;
-	Node *node = _find_scene_node(p_args, "node_path", error);
+	Node *node = _find_editable_node(p_args, "node_path", true, error);
 	if (!node) {
 		return error;
 	}
-	Node *new_parent = _find_scene_node(p_args, "new_parent", error);
+	Node *new_parent = _find_editable_node(p_args, "new_parent", false, error);
 	if (!new_parent) {
 		return error;
 	}
@@ -339,11 +354,11 @@ static AIToolResult _node_reparent(const Dictionary &p_args) {
 
 static AIToolResult _node_connect_signal(const Dictionary &p_args) {
 	AIToolResult error;
-	Node *from = _find_scene_node(p_args, "from", error);
+	Node *from = _find_editable_node(p_args, "from", false, error);
 	if (!from) {
 		return error;
 	}
-	Node *to = _find_scene_node(p_args, "to", error);
+	Node *to = _find_editable_node(p_args, "to", false, error);
 	if (!to) {
 		return error;
 	}
@@ -417,6 +432,10 @@ static AIToolResult _node_delete(const Dictionary &p_args) {
 		if (node == root) {
 			return AIToolResult::error("The scene root cannot be deleted. Nothing was deleted.");
 		}
+		const String editable_err = AIEditorToolContext::check_node_editable(node, true);
+		if (!editable_err.is_empty()) {
+			return AIToolResult::error(editable_err + " Nothing was deleted.");
+		}
 		if (!nodes.has(node)) {
 			nodes.push_back(node);
 		}
@@ -459,6 +478,42 @@ static AIToolResult _node_delete(const Dictionary &p_args) {
 	return ai_ok_with_json(vformat("Deleted %d node(s). Undo with Ctrl+Z.", removed.size()), d);
 }
 
+// node_attach_script
+
+static AIToolResult _node_attach_script(const Dictionary &p_args) {
+	AIToolResult error;
+	Node *node = _find_editable_node(p_args, "node_path", false, error);
+	if (!node) {
+		return error;
+	}
+	String path;
+	const String path_err = AIEditorToolContext::validate_res_path(ai_arg_string(p_args, "script_path"), path);
+	if (!path_err.is_empty()) {
+		return AIToolResult::error(path_err);
+	}
+	if (!ResourceLoader::exists(path)) {
+		return AIToolResult::error("Script not found: '" + path + "'. Create it with script_create first.");
+	}
+	Ref<Script> script = ResourceLoader::load(path);
+	if (script.is_null()) {
+		return AIToolResult::error("'" + path + "' is not a script.");
+	}
+	// Empty when the script does not compile; the editor attaches such scripts too.
+	const StringName base = script->get_instance_base_type();
+	if (base != StringName() && !ClassDB::is_parent_class(node->get_class_name(), base)) {
+		return AIToolResult::error(vformat("'%s' extends %s, which %s (%s) is not. Use a script that extends %s or one of its parents.", path, base, AIEditorToolContext::get_node_path(node), node->get_class(), node->get_class()));
+	}
+	const Variant old_script = node->get_script();
+	AIEditorToolContext::create_action("Attach " + path.get_file() + " to " + String(node->get_name()));
+	AIEditorToolContext::add_do_method(node, "set_script", script);
+	AIEditorToolContext::add_undo_method(node, "set_script", old_script);
+	AIEditorToolContext::commit_action();
+	Dictionary d;
+	d["node_path"] = AIEditorToolContext::get_node_path(node);
+	d["script_path"] = path;
+	return ai_ok_with_json(vformat("Attached %s to %s. Undo with Ctrl+Z.", path, d["node_path"]), d);
+}
+
 // editor_select
 
 static AIToolResult _editor_select(const Dictionary &p_args) {
@@ -476,7 +531,7 @@ static AIToolResult _editor_select(const Dictionary &p_args) {
 }
 
 void ai_append_node_tools(Vector<Ref<AITool>> &r_tools) {
-	const String path_note = " Node paths are relative to the edited scene root ('.' is the root).";
+	const String path_note = " Node paths are relative to the edited scene root ('.' is the root) or absolute as in the game ('/root/<root name>/...').";
 	{
 		Dictionary props;
 		props["node_path"] = ai_prop("string", "Path of the node.");
@@ -485,7 +540,7 @@ void ai_append_node_tools(Vector<Ref<AITool>> &r_tools) {
 				"Reads property values of a node in the edited scene as JSON, with their types." + path_note,
 				AITool::make_schema(props, { "node_path" }), AIRisk::READ, &_node_get_properties));
 	}
-	const String value_note = " Values are JSON: vectors as [x, y, z] or {x, y, z}, colors as \"#rrggbb\", resources as \"res://...\" or {\"type\": \"BoxMesh\", ...properties}, enums as integers or names.";
+	const String value_note = " Values are JSON: vectors as [x, y, z] or {x, y, z}, colors as \"#rrggbb\", resources as \"res://...\" or {\"type\": \"BoxMesh\", ...properties}, enums as integers or names. Scripts can't be set here: use node_attach_script.";
 	{
 		Dictionary props;
 		props["parent"] = ai_prop("string", "Path of the parent node.");
@@ -540,6 +595,14 @@ void ai_append_node_tools(Vector<Ref<AITool>> &r_tools) {
 		r_tools.push_back(AIFunctionTool::create("node_connect_signal",
 				"Connects a signal between two nodes of the edited scene; the connection is saved with the scene (undoable)." + path_note,
 				AITool::make_schema(props, { "from", "signal", "to", "method" }), AIRisk::EDIT_UNDOABLE, &_node_connect_signal));
+	}
+	{
+		Dictionary props;
+		props["node_path"] = ai_prop("string", "Path of the node.");
+		props["script_path"] = ai_prop("string", "res:// path of an existing script, e.g. one made with script_create.");
+		r_tools.push_back(AIFunctionTool::create("node_attach_script",
+				"Attaches a script file to a node, replacing its current script (undoable). The script's code will run in the game, and in the editor for @tool scripts, so this asks for approval." + path_note,
+				AITool::make_schema(props, { "node_path", "script_path" }), AIRisk::EXECUTE, &_node_attach_script));
 	}
 	{
 		Dictionary props;

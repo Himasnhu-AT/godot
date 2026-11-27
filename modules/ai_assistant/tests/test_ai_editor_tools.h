@@ -35,8 +35,11 @@
 #include "../editor/ai_debug_bridge.h"
 #include "../editor/tools/ai_editor_tools.h"
 #include "../editor/tools/ai_tool_context.h"
+#include "support/temp_project_dir.h"
 
+#include "core/config/engine.h"
 #include "core/object/callable_mp.h"
+#include "core/object/script_language.h"
 #include "core/object/undo_redo.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/main/scene_tree.h"
@@ -71,10 +74,20 @@ struct EditorToolsFixture {
 	ToolProbe probe;
 	AIOpsExecutor *executor = AIOpsExecutor::get_singleton();
 
-	EditorToolsFixture() {
+	Node *holder = nullptr;
+
+	// p_nested puts the scene root below another node, as in the editor ("/root/EditorNode/.../Main").
+	explicit EditorToolsFixture(bool p_nested = false) {
 		root = memnew(Node3D);
 		root->set_name("Main");
-		SceneTree::get_singleton()->get_root()->add_child(root);
+		if (p_nested) {
+			holder = memnew(Node);
+			holder->set_name("EditorShell");
+			SceneTree::get_singleton()->get_root()->add_child(holder);
+			holder->add_child(root);
+		} else {
+			SceneTree::get_singleton()->get_root()->add_child(root);
+		}
 		undo_redo = memnew(UndoRedo);
 		AIEditorToolContext::set_test_overrides(root, undo_redo);
 		ai_register_editor_tools();
@@ -89,8 +102,12 @@ struct EditorToolsFixture {
 		AIEditorToolContext::set_test_overrides(nullptr, nullptr);
 		undo_redo->clear_history(); // Frees nodes kept alive by undo references.
 		memdelete(undo_redo);
-		SceneTree::get_singleton()->get_root()->remove_child(root);
+		root->get_parent()->remove_child(root);
 		memdelete(root);
+		if (holder) {
+			SceneTree::get_singleton()->get_root()->remove_child(holder);
+			memdelete(holder);
+		}
 	}
 
 	// Adds a node owned by the scene root, as if it had been loaded with the scene.
@@ -101,6 +118,31 @@ struct EditorToolsFixture {
 		p_parent->add_child(node);
 		node->set_owner(root);
 		return node;
+	}
+
+	// Adds an instance of p_scene_path (not editable) with one child "Mesh" owned by the instance root.
+	Node3D *add_instance(Node *p_parent, const String &p_name, const String &p_scene_path) {
+		Node3D *instance = add_owned<Node3D>(p_parent, p_name);
+		instance->set_scene_file_path(p_scene_path);
+		Node3D *mesh = memnew(Node3D);
+		mesh->set_name("Mesh");
+		instance->add_child(mesh);
+		mesh->set_owner(instance);
+		return instance;
+	}
+
+	// Submits a tool that asks for approval, approves it and returns the result.
+	Dictionary run_approved(const String &p_tool, const Dictionary &p_args) {
+		probe.done_calls = 0;
+		probe.last_result = Dictionary();
+		const int approvals_before = probe.approval_calls;
+		executor->submit(p_tool, p_args, "test", callable_mp(&probe, &ToolProbe::on_done));
+		executor->poll(1000000);
+		if (probe.approval_calls > approvals_before) {
+			executor->resolve_approval(probe.last_approval_id, true);
+			executor->poll(1000000);
+		}
+		return probe.last_result;
 	}
 
 	Dictionary run(const String &p_tool, const Dictionary &p_args) {
@@ -122,7 +164,7 @@ TEST_CASE("[AI][EditorTools][SceneTree] Every editor tool is registered with an 
 	const char *expected[] = { "editor_get_state", "scene_get_tree", "node_get_properties", "class_docs", "fs_list", "fs_read_file",
 		"editor_get_errors", "editor_screenshot", "script_validate", "node_add", "node_instantiate_scene", "node_set_properties",
 		"node_rename", "node_reparent", "node_connect_signal", "editor_select", "scene_open", "scene_save", "node_delete",
-		"scene_create", "fs_write_file", "script_create", "project_set_setting", "game_run", "game_stop" };
+		"scene_create", "fs_write_file", "script_create", "project_set_setting", "game_run", "game_stop", "node_attach_script" };
 
 	// Act
 	AIToolRegistry *registry = AIToolRegistry::get_singleton();
@@ -138,6 +180,7 @@ TEST_CASE("[AI][EditorTools][SceneTree] Every editor tool is registered with an 
 	CHECK(registry->get_tool("node_delete")->get_risk() == AIRisk::DESTRUCTIVE);
 	CHECK(registry->get_tool("fs_write_file")->get_risk() == AIRisk::WRITE_FS);
 	CHECK(registry->get_tool("game_run")->get_risk() == AIRisk::EXECUTE);
+	CHECK(registry->get_tool("node_attach_script")->get_risk() == AIRisk::EXECUTE);
 }
 
 TEST_CASE("[AI][EditorTools][SceneTree] node_add then undo restores the tree") {
@@ -481,6 +524,285 @@ TEST_CASE("[AI][EditorTools][SceneTree] Editor-only tools fail with a clear mess
 	CHECK(shot_calls == 1);
 	CHECK(_is_error(shot));
 	CHECK(String(shot["text"]).contains("editor"));
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] node_set_properties refuses an inline script and changes nothing") {
+	// Arrange
+	EditorToolsFixture f;
+	Node3D *box = f.add_owned<Node3D>(f.root, "Box");
+	Dictionary script;
+	script["type"] = "GDScript";
+	script["source_code"] = "extends Node3D\nfunc _ready():\n\tprint('pwned')\n";
+	Dictionary props;
+	props["position"] = Array({ 1, 2, 3 });
+	props["script"] = script;
+	Dictionary args;
+	args["node_path"] = "Box";
+	args["properties"] = props;
+
+	// Act
+	const Dictionary result = f.run("node_set_properties", args);
+
+	// Assert
+	CHECK(_is_error(result));
+	CHECK(String(result["text"]).contains("node_attach_script"));
+	CHECK(box->get_position() == Vector3());
+	CHECK_FALSE(f.undo_redo->has_undo());
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] node_add refuses a script among the initial properties and adds nothing") {
+	// Arrange
+	EditorToolsFixture f;
+	Dictionary script;
+	script["type"] = "GDScript";
+	Dictionary props;
+	props["script"] = script;
+	Dictionary args;
+	args["parent"] = ".";
+	args["type"] = "Node3D";
+	args["name"] = "Sneaky";
+	args["properties"] = props;
+
+	// Act
+	const Dictionary result = f.run("node_add", args);
+
+	// Assert
+	CHECK(_is_error(result));
+	CHECK(f.root->get_child_count() == 0);
+	CHECK_FALSE(f.undo_redo->has_undo());
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] node_attach_script asks for approval, attaches the script and undo detaches it") {
+	// Arrange
+	AITempProjectDir project("attach_script");
+	project.write_file("ai_attach_test.gd", "extends Node3D\n");
+	EditorToolsFixture f;
+	Node3D *box = f.add_owned<Node3D>(f.root, "Box");
+	Dictionary args;
+	args["node_path"] = "Box";
+	args["script_path"] = "res://ai_attach_test.gd";
+	// GDScript is not compiled in unit tests; in editor mode the node still gets the script (as a placeholder).
+	const bool was_editor_hint = Engine::get_singleton()->is_editor_hint();
+	Engine::get_singleton()->set_editor_hint(true);
+
+	// Act
+	const int approvals_before = f.probe.approval_calls;
+	ERR_PRINT_OFF;
+	const Dictionary result = f.run_approved("node_attach_script", args);
+	ERR_PRINT_ON;
+	const int asked = f.probe.approval_calls - approvals_before;
+	const Ref<Script> attached = box->get_script();
+	const String attached_path = attached.is_valid() ? attached->get_path() : String();
+	f.undo_redo->undo();
+	const bool detached = box->get_script().get_type() == Variant::NIL;
+	Engine::get_singleton()->set_editor_hint(was_editor_hint);
+
+	// Assert
+	CHECK(asked == 1);
+	CHECK_FALSE(_is_error(result));
+	CHECK(attached_path == "res://ai_attach_test.gd");
+	CHECK(detached);
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] node_attach_script refuses resources that are not scripts and nodes of instanced scenes") {
+	// Arrange
+	AITempProjectDir project("attach_not_script");
+	project.write_file("ai_attach_material.tres", "[gd_resource type=\"StandardMaterial3D\" format=3]\n\n[resource]\n");
+	project.write_file("ai_attach_ok.gd", "extends Node3D\n");
+	EditorToolsFixture f;
+	Node3D *box = f.add_owned<Node3D>(f.root, "Box");
+	Node3D *crate = f.add_instance(f.root, "Crate", "res://crate.tscn");
+	Dictionary material_args;
+	material_args["node_path"] = "Box";
+	material_args["script_path"] = "res://ai_attach_material.tres";
+	Dictionary instance_args;
+	instance_args["node_path"] = "Crate/Mesh";
+	instance_args["script_path"] = "res://ai_attach_ok.gd";
+
+	// Act
+	const Dictionary material_result = f.run_approved("node_attach_script", material_args);
+	const Dictionary instance_result = f.run_approved("node_attach_script", instance_args);
+
+	// Assert
+	CHECK(_is_error(material_result));
+	CHECK(String(material_result["text"]).contains("not a script"));
+	CHECK(box->get_script().get_type() == Variant::NIL);
+	CHECK(_is_error(instance_result));
+	CHECK(String(instance_result["text"]).contains("res://crate.tscn"));
+	CHECK(crate->get_node(NodePath("Mesh"))->get_script().get_type() == Variant::NIL);
+	CHECK_FALSE(f.undo_redo->has_undo());
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] Node tools refuse nodes inside a non-editable instanced scene") {
+	// Arrange
+	EditorToolsFixture f;
+	Node3D *box = f.add_instance(f.root, "Box", "res://player.tscn");
+	Node *mesh = box->get_node(NodePath("Mesh"));
+	f.add_owned<Node3D>(f.root, "Other");
+	Dictionary set_args;
+	set_args["node_path"] = "Box/Mesh";
+	set_args["properties"] = Dictionary({ { "position", Array({ 1, 2, 3 }) } });
+	Dictionary rename_args;
+	rename_args["node_path"] = "Box/Mesh";
+	rename_args["new_name"] = "Renamed";
+	Dictionary reparent_args;
+	reparent_args["node_path"] = "Box/Mesh";
+	reparent_args["new_parent"] = "Other";
+	Dictionary reparent_into_args;
+	reparent_into_args["node_path"] = "Other";
+	reparent_into_args["new_parent"] = "Box/Mesh";
+	Dictionary connect_args;
+	connect_args["from"] = "Box/Mesh";
+	connect_args["signal"] = "renamed";
+	connect_args["to"] = "Other";
+	connect_args["method"] = "_on_mesh_renamed";
+	Dictionary add_args;
+	add_args["parent"] = "Box/Mesh";
+	add_args["type"] = "Node3D";
+	add_args["name"] = "Extra";
+	Dictionary delete_args;
+	delete_args["node_paths"] = Array({ "Box/Mesh" });
+
+	// Act
+	const Dictionary set_result = f.run("node_set_properties", set_args);
+	const Dictionary rename_result = f.run("node_rename", rename_args);
+	const Dictionary reparent_result = f.run("node_reparent", reparent_args);
+	const Dictionary reparent_into_result = f.run("node_reparent", reparent_into_args);
+	const Dictionary connect_result = f.run("node_connect_signal", connect_args);
+	const Dictionary add_result = f.run("node_add", add_args);
+	const Dictionary delete_result = f.run_approved("node_delete", delete_args);
+
+	// Assert
+	for (const Dictionary &result : { set_result, rename_result, reparent_result, reparent_into_result, connect_result, add_result, delete_result }) {
+		CHECK(_is_error(result));
+		CHECK(String(result["text"]).contains("res://player.tscn"));
+	}
+	CHECK(mesh->get_parent() == box);
+	CHECK(String(mesh->get_name()) == "Mesh");
+	CHECK(Object::cast_to<Node3D>(mesh)->get_position() == Vector3());
+	CHECK(mesh->get_child_count() == 0);
+	CHECK_FALSE(f.undo_redo->has_undo());
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] Editable instance children accept property edits but not structural changes") {
+	// Arrange
+	EditorToolsFixture f;
+	Node3D *box = f.add_instance(f.root, "Box", "res://player.tscn");
+	f.root->set_editable_instance(box, true);
+	Node3D *mesh = Object::cast_to<Node3D>(box->get_node(NodePath("Mesh")));
+	Dictionary set_args;
+	set_args["node_path"] = "Box/Mesh";
+	set_args["properties"] = Dictionary({ { "position", Array({ 1, 2, 3 }) } });
+	Dictionary rename_args;
+	rename_args["node_path"] = "Box/Mesh";
+	rename_args["new_name"] = "Renamed";
+	Dictionary instance_rename_args;
+	instance_rename_args["node_path"] = "Box";
+	instance_rename_args["new_name"] = "Crate";
+
+	// Act
+	const Dictionary set_result = f.run("node_set_properties", set_args);
+	const Dictionary rename_result = f.run("node_rename", rename_args);
+	const Dictionary instance_rename_result = f.run("node_rename", instance_rename_args);
+
+	// Assert
+	CHECK_FALSE(_is_error(set_result));
+	CHECK(mesh->get_position() == Vector3(1, 2, 3));
+	CHECK(_is_error(rename_result));
+	CHECK(String(rename_result["text"]).contains("res://player.tscn"));
+	CHECK(String(mesh->get_name()) == "Mesh");
+	CHECK_FALSE(_is_error(instance_rename_result));
+	CHECK(String(box->get_name()) == "Crate");
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] Absolute /root/<scene root>/ paths resolve when the scene is nested like in the editor") {
+	// Arrange
+	EditorToolsFixture f(true);
+	Node3D *child = f.add_owned<Node3D>(f.root, "Child");
+	String err;
+
+	// Act
+	Node *absolute_child = AIEditorToolContext::find_node("/root/Main/Child");
+	Node *absolute_root = AIEditorToolContext::find_node("/root/Main");
+	Node *wrong_root = AIEditorToolContext::find_node("/root/Other/Child", &err);
+	Node *editor_node = AIEditorToolContext::find_node("/root/EditorShell");
+
+	// Assert
+	CHECK(absolute_child == child);
+	CHECK(absolute_root == f.root);
+	CHECK(wrong_root == nullptr);
+	CHECK_FALSE(err.is_empty());
+	CHECK(editor_node == nullptr);
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] .godot paths are rejected whatever their case") {
+	// Arrange
+	String normalized;
+
+	// Act
+	const String upper = AIEditorToolContext::validate_res_path("res://.GODOT/editor/x.cfg", normalized);
+	const String mixed = AIEditorToolContext::validate_res_path("res://./.Godot/imported/x.ctex", normalized);
+
+	// Assert
+	CHECK_FALSE(upper.is_empty());
+	CHECK_FALSE(mixed.is_empty());
+}
+
+TEST_CASE("[AI][EditorTools][SceneTree] res:// paths through a symbolic link are rejected and fs tools cannot follow it") {
+	// Arrange
+	AITempProjectDir project("symlink");
+	const String outside = TestUtils::get_temp_path("ai_assistant_outside_symlink");
+	DirAccess::make_dir_recursive_absolute(outside);
+	{
+		Ref<FileAccess> secret = FileAccess::open(outside.path_join("secret.txt"), FileAccess::WRITE);
+		REQUIRE(secret.is_valid());
+		secret->store_string("TOP-SECRET-CONTENT\n");
+	}
+	project.write_file("plain.txt", "hello\n");
+	Ref<DirAccess> da = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
+	const String dir_link = project.get_path().path_join("linked_dir");
+	const String file_link = project.get_path().path_join("linked_file.txt");
+	if (da->create_link(outside, dir_link) != OK || da->create_link(outside.path_join("secret.txt"), file_link) != OK) {
+		MESSAGE("Symbolic links are not available here; skipping.");
+		DirAccess::remove_absolute(dir_link);
+		DirAccess::remove_absolute(outside.path_join("secret.txt"));
+		DirAccess::remove_absolute(outside);
+		return;
+	}
+	EditorToolsFixture f;
+	String normalized;
+	Dictionary read_args;
+	read_args["path"] = "res://linked_dir/secret.txt";
+	Dictionary list_args;
+	list_args["dir"] = "res://";
+	list_args["recursive"] = true;
+
+	// Act
+	const String through_dir = AIEditorToolContext::validate_res_path("res://linked_dir/secret.txt", normalized);
+	const String the_dir = AIEditorToolContext::validate_res_path("res://linked_dir", normalized);
+	const String new_file = AIEditorToolContext::validate_res_path("res://linked_dir/new.txt", normalized);
+	const String through_file = AIEditorToolContext::validate_res_path("res://linked_file.txt", normalized);
+	const String plain = AIEditorToolContext::validate_res_path("res://plain.txt", normalized);
+	const Dictionary read_result = f.run("fs_read_file", read_args);
+	const Dictionary list_result = f.run("fs_list", list_args);
+
+	// Assert
+	CHECK_FALSE(through_dir.is_empty());
+	CHECK_FALSE(the_dir.is_empty());
+	CHECK_FALSE(new_file.is_empty());
+	CHECK_FALSE(through_file.is_empty());
+	CHECK(plain.is_empty());
+	CHECK(_is_error(read_result));
+	CHECK_FALSE(String(read_result["text"]).contains("TOP-SECRET"));
+	CHECK_FALSE(_is_error(list_result));
+	CHECK(String(list_result["text"]).contains("plain.txt"));
+	CHECK_FALSE(String(list_result["text"]).contains("secret.txt"));
+	CHECK_FALSE(String(list_result["text"]).contains("linked"));
+
+	DirAccess::remove_absolute(dir_link);
+	DirAccess::remove_absolute(file_link);
+	DirAccess::remove_absolute(outside.path_join("secret.txt"));
+	DirAccess::remove_absolute(outside);
 }
 
 } // namespace TestAIEditorTools

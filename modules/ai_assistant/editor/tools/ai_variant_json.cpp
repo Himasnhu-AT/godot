@@ -32,6 +32,7 @@
 
 #include "ai_tool_context.h"
 
+#include "core/core_string_names.h"
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
 #include "core/object/class_db.h"
@@ -148,6 +149,40 @@ static Variant _num_or_string(double p_value) {
 	return p_value;
 }
 
+bool ai_is_code_class(const StringName &p_class) {
+	return ClassDB::is_parent_class(p_class, "Script") || ClassDB::is_parent_class(p_class, "GDExtension");
+}
+
+static const char *CODE_REFUSED = "scripts and other code cannot be set from property values; create the script with script_create and attach it with node_attach_script (asks for approval)";
+
+// Whether a property typed with p_hint_string ("Texture2D,Script") would hold code.
+static bool _hint_allows_code(PropertyHint p_hint, const String &p_hint_string) {
+	if (p_hint != PROPERTY_HINT_RESOURCE_TYPE) {
+		return false;
+	}
+	for (const String &cls : p_hint_string.split(",", false)) {
+		if (ai_is_code_class(cls.strip_edges())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Inline { "type": X } creation: any Resource class except code and scenes (packed scenes can embed scripts; existing
+// scene files are loaded with "res://..." or node_instantiate_scene instead).
+static String _check_inline_class(const String &p_type) {
+	if (!ClassDB::class_exists(p_type) || !ClassDB::is_parent_class(p_type, "Resource")) {
+		return "'" + p_type + "' is not a Resource class";
+	}
+	if (ai_is_code_class(p_type)) {
+		return "'" + p_type + "' cannot be created inline: " + CODE_REFUSED;
+	}
+	if (ClassDB::is_parent_class(p_type, "PackedScene")) {
+		return "'" + p_type + "' cannot be created inline; save the scene to a file and use \"res://...\" or node_instantiate_scene";
+	}
+	return String();
+}
+
 static bool _resource_matches_hint(const Ref<Resource> &p_res, PropertyHint p_hint, const String &p_hint_string) {
 	if (p_hint != PROPERTY_HINT_RESOURCE_TYPE || p_hint_string.is_empty()) {
 		return true;
@@ -161,6 +196,9 @@ static bool _resource_matches_hint(const Ref<Resource> &p_res, PropertyHint p_hi
 }
 
 static String _json_to_object(const Variant &p_json, PropertyHint p_hint, const String &p_hint_string, int p_depth, Variant &r_value) {
+	if (_hint_allows_code(p_hint, p_hint_string)) {
+		return CODE_REFUSED;
+	}
 	if (p_json.get_type() == Variant::NIL) {
 		r_value = Variant();
 		return String();
@@ -193,6 +231,9 @@ static String _json_to_object(const Variant &p_json, PropertyHint p_hint, const 
 		if (res.is_null()) {
 			return "failed to load '" + res_path + "'";
 		}
+		if (ai_is_code_class(res->get_class_name())) {
+			return "'" + res_path + "' is a " + res->get_class() + ": " + CODE_REFUSED;
+		}
 		if (!_resource_matches_hint(res, p_hint, p_hint_string)) {
 			return "'" + res_path + "' is a " + res->get_class() + ", expected " + p_hint_string;
 		}
@@ -205,8 +246,9 @@ static String _json_to_object(const Variant &p_json, PropertyHint p_hint, const 
 		if (type.is_empty()) {
 			return "expected \"res://...\" or { \"type\": \"ClassName\", ...properties }";
 		}
-		if (!ClassDB::class_exists(type) || !ClassDB::is_parent_class(type, "Resource")) {
-			return "'" + type + "' is not a Resource class";
+		const String class_err = _check_inline_class(type);
+		if (!class_err.is_empty()) {
+			return class_err;
 		}
 		if (!ClassDB::can_instantiate(type)) {
 			return "'" + type + "' cannot be instantiated (abstract or not exposed)";
@@ -654,6 +696,9 @@ String ai_json_to_property(Object *p_object, const StringName &p_property, const
 	PropertyInfo info;
 	if (!ai_get_property_info(p_object, p_property, info)) {
 		return "'" + String(p_property) + "' is not a property of " + p_object->get_class();
+	}
+	if (p_property == CoreStringName(script)) {
+		return CODE_REFUSED;
 	}
 	Variant::Type type = info.type;
 	if (type == Variant::NIL && (info.usage & PROPERTY_USAGE_NIL_IS_VARIANT)) {

@@ -30,6 +30,8 @@
 
 #include "ai_tool_context.h"
 
+#include "core/config/project_settings.h"
+#include "core/io/dir_access.h"
 #include "editor/editor_data.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
@@ -67,21 +69,27 @@ Node *AIEditorToolContext::find_node(const String &p_path, String *r_error) {
 		return nullptr;
 	}
 	String path = p_path.strip_edges();
-	if (path.is_empty() || path == "." || path == String(root->get_name())) {
+	const String root_name = root->get_name();
+	if (path.begins_with("/")) {
+		// Absolute paths as the running game sees them: "/root/<scene root name>/...". In the editor the scene root
+		// lives deep inside the editor's own tree, so they are resolved against the scene root, never the tree.
+		const String absolute_root = "/root/" + root_name;
+		if (path != absolute_root && !path.begins_with(absolute_root + "/")) {
+			if (r_error) {
+				*r_error = "Node not found in the edited scene: '" + p_path + "'. Absolute paths must start with '" + absolute_root + "/'; relative paths start at the scene root ('.' is the root).";
+			}
+			return nullptr;
+		}
+		path = path.substr(String("/root/").length());
+	}
+	if (path.is_empty() || path == "." || path == root_name) {
 		return root;
 	}
-	Node *node = nullptr;
-	if (path.begins_with("/")) {
-		if (root->is_inside_tree()) {
-			node = root->get_tree()->get_root()->get_node_or_null(NodePath(path.trim_prefix("/root")));
-		}
-	} else {
-		const String root_prefix = String(root->get_name()) + "/";
-		if (path.begins_with(root_prefix)) {
-			path = path.substr(root_prefix.length());
-		}
-		node = root->get_node_or_null(NodePath(path));
+	const String root_prefix = root_name + "/";
+	if (path.begins_with(root_prefix)) {
+		path = path.substr(root_prefix.length());
 	}
+	Node *node = root->get_node_or_null(NodePath(path));
 	// Paths like "../.." must not reach editor nodes outside the edited scene.
 	if (!node || (node != root && !root->is_ancestor_of(node))) {
 		if (r_error) {
@@ -113,6 +121,28 @@ bool AIEditorToolContext::is_node_in_scene(const Node *p_node) {
 	}
 	Node *owner = p_node->get_owner();
 	return owner && root->is_editable_instance(owner) && is_node_in_scene(owner);
+}
+
+String AIEditorToolContext::check_node_editable(const Node *p_node, bool p_structural) {
+	Node *root = get_scene_root();
+	if (!root || !p_node || p_node == root) {
+		return String();
+	}
+	const Node *owner = p_node->get_owner();
+	// Same rules as the scene tree dock: nodes of an instanced scene can be edited only when the instance has
+	// editable children, and even then they can't be renamed, moved or deleted (the scene file could not store it).
+	if (p_structural ? owner == root : is_node_in_scene(p_node)) {
+		return String();
+	}
+	const String path = get_node_path(p_node);
+	if (!owner) {
+		return "'" + path + "' is not saved with the scene (it has no owner), so it cannot be edited.";
+	}
+	const String scene = owner->get_scene_file_path().is_empty() ? String("an instanced scene") : "instanced scene " + owner->get_scene_file_path();
+	if (is_node_in_scene(p_node)) {
+		return "'" + path + "' is part of " + scene + "; it can be renamed, moved or deleted only in that scene.";
+	}
+	return "'" + path + "' is part of " + scene + "; make it editable (Editable Children) or edit that scene.";
 }
 
 void AIEditorToolContext::create_action(const String &p_name, Object *p_context) {
@@ -228,8 +258,25 @@ String AIEditorToolContext::validate_res_path(const String &p_path, String &r_pa
 		}
 		parts.push_back(part);
 	}
-	if (!parts.is_empty() && parts[0] == ".godot") {
+	// Case-insensitive file systems (macOS, Windows) treat ".GODOT" as ".godot"; Windows also drops trailing dots.
+	if (!parts.is_empty() && parts[0].to_lower().rstrip(". ") == ".godot") {
 		return "Paths inside res://.godot/ are reserved for the editor.";
+	}
+	// The checks above are on the text only. A symbolic link inside the project can point anywhere, so refuse any
+	// component that is a link: with none, the real path stays under the project folder.
+	const String project_dir = ProjectSettings::get_singleton() ? ProjectSettings::get_singleton()->get_resource_path() : String();
+	if (!project_dir.is_empty() && !parts.is_empty()) {
+		Ref<DirAccess> da = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
+		String current = project_dir;
+		for (int i = 0; i < parts.size(); i++) {
+			current = current.path_join(parts[i]);
+			if (da->is_link(current)) {
+				return "'res://" + String("/").join(parts.slice(0, i + 1)) + "' is a symbolic link, which can point outside the project; use the real path inside the project.";
+			}
+			if (!da->file_exists(current) && !da->dir_exists(current)) {
+				break; // Nothing deeper exists yet.
+			}
+		}
 	}
 	r_path = "res://" + String("/").join(parts);
 	return String();
