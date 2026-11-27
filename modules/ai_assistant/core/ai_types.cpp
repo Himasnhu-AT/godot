@@ -67,6 +67,7 @@ Dictionary AIContentBlock::to_dict() const {
 			break;
 		case TOOL_RESULT:
 			d["id"] = id;
+			d["name"] = name; // The tool_use name; Gemini's functionResponse needs it.
 			d["text"] = text;
 			d["is_error"] = is_error;
 			if (!images.is_empty()) {

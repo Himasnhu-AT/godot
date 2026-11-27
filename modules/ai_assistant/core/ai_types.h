@@ -67,7 +67,7 @@ struct AIContentBlock {
 		TEXT,
 		IMAGE, // media_type + data (base64).
 		TOOL_USE, // id, name, input.
-		TOOL_RESULT, // id (tool_use id), text, images, is_error.
+		TOOL_RESULT, // id (tool_use id), name (tool name), text, images, is_error.
 		THINKING, // text; provider-specific signature data kept in opaque.
 	};
 
