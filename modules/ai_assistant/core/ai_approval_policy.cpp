@@ -46,10 +46,12 @@ AIApprovalDecision AIApprovalPolicy::decide(AIApprovalMode p_mode, AIRisk p_risk
 }
 
 AIApprovalMode AIApprovalPolicy::mode_from_string(const String &p_mode) {
-	if (p_mode == "ask_always") {
+	// Lenient: settings may come from hand-edited files ("Ask Always", "auto-except-destructive").
+	const String mode = p_mode.strip_edges().to_lower().replace_chars(" -", '_');
+	if (mode == "ask_always") {
 		return AIApprovalMode::ASK_ALWAYS;
 	}
-	if (p_mode == "auto_except_destructive") {
+	if (mode == "auto_except_destructive") {
 		return AIApprovalMode::AUTO_EXCEPT_DESTRUCTIVE;
 	}
 	return AIApprovalMode::AUTO_UNDOABLE;

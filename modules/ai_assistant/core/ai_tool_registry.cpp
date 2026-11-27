@@ -76,6 +76,7 @@ void AIToolRegistry::unregister_tool(const String &p_name) {
 }
 
 void AIToolRegistry::unregister_prefix(const String &p_prefix) {
+	ERR_FAIL_COND_MSG(p_prefix.is_empty(), "An empty prefix would unregister every tool.");
 	bool changed = false;
 	{
 		MutexLock lock(mutex);
@@ -110,7 +111,10 @@ Vector<Ref<AITool>> AIToolRegistry::list_tools(bool p_include_remote) const {
 		if (!p_include_remote && name.begins_with("mcp__")) {
 			continue;
 		}
-		ret.push_back(tools[name]);
+		const Ref<AITool> *tool = tools.getptr(name);
+		if (tool) {
+			ret.push_back(*tool);
+		}
 	}
 	return ret;
 }
@@ -123,9 +127,11 @@ Array AIToolRegistry::to_mcp_tools(bool p_include_remote) const {
 		d["description"] = tool->get_description();
 		d["inputSchema"] = tool->get_input_schema();
 		Dictionary annotations;
-		annotations["readOnlyHint"] = tool->get_risk() == AIRisk::READ;
-		annotations["destructiveHint"] = tool->get_risk() == AIRisk::DESTRUCTIVE;
-		annotations["openWorldHint"] = false;
+		const AIRisk risk = tool->get_risk();
+		annotations["readOnlyHint"] = risk == AIRisk::READ;
+		annotations["destructiveHint"] = risk == AIRisk::DESTRUCTIVE;
+		// Remote (MCP client) tools reach outside the editor.
+		annotations["openWorldHint"] = tool->get_name().begins_with("mcp__");
 		d["annotations"] = annotations;
 		ret.push_back(d);
 	}
