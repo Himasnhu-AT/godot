@@ -30,11 +30,165 @@
 
 #include "ai_http_stream.h"
 
-// STUB (W0). W1 replaces this with the real implementation.
+#include "core/crypto/crypto.h"
+#include "core/os/os.h"
 
-void AIHttpStream::_thread_func(void *p_userdata) {}
+#ifdef TOOLS_ENABLED
+#include "editor/settings/editor_settings.h"
+#endif
+
+// The worker thread drives a non-blocking HTTPClient and sleeps briefly when nothing happened. A blocking
+// HTTPClient would wait for a full read buffer on bodies without Content-Length (and could not be cancelled
+// promptly), which breaks streaming.
+
+static const int MAX_READS_PER_STEP = 64;
+
+#ifdef TOOLS_ENABLED
+static bool _is_loopback_host(const String &p_host) {
+	return p_host == "localhost" || p_host == "::1" || p_host.begins_with("127.");
+}
+#endif
+
+void AIHttpStream::_thread_func(void *p_userdata) {
+	AIHttpStream *self = static_cast<AIHttpStream *>(p_userdata);
+	while (true) {
+		uint32_t before;
+		{
+			MutexLock lock(self->mutex);
+			before = self->pending.size();
+		}
+		if (!self->_step()) {
+			break;
+		}
+		// Sleep only when the step produced nothing, so bursts of data are read without delay. (A drain() in
+		// between only skips one sleep.)
+		bool idle;
+		{
+			MutexLock lock(self->mutex);
+			idle = self->pending.size() == before;
+		}
+		if (idle) {
+			OS::get_singleton()->delay_usec(2000);
+		}
+	}
+}
 
 bool AIHttpStream::_step() {
+	if (stage == STAGE_DONE || stage == STAGE_IDLE) {
+		return false;
+	}
+	if (cancelled.is_set()) {
+		_fail("Request cancelled.");
+		return false;
+	}
+	if (request.timeout_ms > 0 && OS::get_singleton()->get_ticks_usec() - start_usec > (uint64_t)request.timeout_ms * 1000) {
+		_fail(vformat("Request timed out after %d ms.", request.timeout_ms));
+		return false;
+	}
+
+	switch (stage) {
+		case STAGE_CONNECTING: {
+			client->poll();
+			const HTTPClient::Status status = client->get_status();
+			switch (status) {
+				case HTTPClient::STATUS_RESOLVING:
+				case HTTPClient::STATUS_CONNECTING:
+					return true;
+				case HTTPClient::STATUS_CONNECTED: {
+					const CharString body = request.body.utf8();
+					const Error err = client->request(request.method, path, request.headers, (const uint8_t *)body.get_data(), body.length());
+					if (err != OK) {
+						_fail(vformat("Could not send the request (%s).", error_names[err]));
+						return false;
+					}
+					stage = STAGE_REQUESTING;
+					return true;
+				}
+				case HTTPClient::STATUS_CANT_RESOLVE:
+					_fail("Could not resolve host: " + host);
+					return false;
+				case HTTPClient::STATUS_TLS_HANDSHAKE_ERROR:
+					_fail("TLS handshake with " + host + " failed.");
+					return false;
+				default:
+					_fail("Could not connect to " + host + ":" + itos(port) + ".");
+					return false;
+			}
+		} break;
+
+		case STAGE_REQUESTING: {
+			client->poll();
+			const HTTPClient::Status status = client->get_status();
+			if (status == HTTPClient::STATUS_REQUESTING) {
+				return true;
+			}
+			if (status != HTTPClient::STATUS_BODY && status != HTTPClient::STATUS_CONNECTED) {
+				_fail(status == HTTPClient::STATUS_TLS_HANDSHAKE_ERROR ? String("TLS error while sending the request.") : String("Connection lost before the response arrived."));
+				return false;
+			}
+			AIHttpEvent ev;
+			ev.type = AIHttpEvent::RESPONSE;
+			ev.status = client->get_response_code();
+			List<String> headers;
+			client->get_response_headers(&headers);
+			for (const String &h : headers) {
+				ev.headers.push_back(h);
+			}
+			_push(ev);
+			if (status == HTTPClient::STATUS_CONNECTED) {
+				// No body.
+				AIHttpEvent done;
+				done.type = AIHttpEvent::DONE;
+				_push(done);
+				stage = STAGE_DONE;
+				client->close();
+				active.clear();
+				return false;
+			}
+			stage = STAGE_BODY;
+			return true;
+		} break;
+
+		case STAGE_BODY: {
+			HTTPClient::Status status = client->get_status();
+			// Read the framing now: HTTPClient::close() (called on EOF) resets it.
+			const bool delimited_by_close = !client->is_response_chunked() && client->get_response_body_length() < 0;
+			// Read before polling: poll() reports a closed socket as an error even when the close is the normal
+			// end of a body delimited by the end of the connection.
+			for (int i = 0; i < MAX_READS_PER_STEP && status == HTTPClient::STATUS_BODY; i++) {
+				const PackedByteArray chunk = client->read_response_body_chunk();
+				status = client->get_status();
+				if (chunk.is_empty()) {
+					break;
+				}
+				AIHttpEvent ev;
+				ev.type = AIHttpEvent::DATA;
+				ev.data = chunk;
+				_push(ev);
+			}
+			if (status == HTTPClient::STATUS_BODY) {
+				client->poll();
+				status = client->get_status();
+				if (status == HTTPClient::STATUS_BODY) {
+					return true;
+				}
+			}
+			if (status == HTTPClient::STATUS_CONNECTED || (delimited_by_close && (status == HTTPClient::STATUS_DISCONNECTED || status == HTTPClient::STATUS_CONNECTION_ERROR))) {
+				AIHttpEvent done;
+				done.type = AIHttpEvent::DONE;
+				_push(done);
+				stage = STAGE_DONE;
+				client->close();
+				active.clear();
+				return false;
+			}
+			_fail("Connection closed before the response body ended.");
+			return false;
+		} break;
+
+		default:
+			break;
+	}
 	return false;
 }
 
@@ -44,6 +198,10 @@ void AIHttpStream::_push(const AIHttpEvent &p_event) {
 }
 
 void AIHttpStream::_fail(const String &p_error) {
+	stage = STAGE_DONE;
+	if (client.is_valid()) {
+		client->close();
+	}
 	AIHttpEvent ev;
 	ev.type = AIHttpEvent::FAILED;
 	ev.error = p_error;
@@ -52,12 +210,68 @@ void AIHttpStream::_fail(const String &p_error) {
 }
 
 Error AIHttpStream::start(const AIHttpRequest &p_request) {
+	ERR_FAIL_COND_V_MSG(stage != STAGE_IDLE, ERR_ALREADY_IN_USE, "AIHttpStream can only be started once.");
 	request = p_request;
-	_fail("AIHttpStream is not implemented yet.");
-	return ERR_UNAVAILABLE;
+
+	String scheme;
+	String fragment;
+	Error err = request.url.parse_url(scheme, host, port, path, fragment);
+	if (err != OK || (scheme != "http://" && scheme != "https://")) {
+		stage = STAGE_DONE;
+		_fail("Invalid URL (expected http:// or https://).");
+		return ERR_INVALID_PARAMETER;
+	}
+	use_tls = scheme == "https://";
+	if (port == 0) {
+		port = use_tls ? 443 : 80;
+	}
+	if (path.is_empty()) {
+		path = "/";
+	}
+
+	client = Ref<HTTPClient>(HTTPClient::create());
+	ERR_FAIL_COND_V(client.is_null(), ERR_UNAVAILABLE);
+	client->set_blocking_mode(false);
+	client->set_read_chunk_size(16384);
+
+#ifdef TOOLS_ENABLED
+	// Proxy settings are read here, on the caller's (main) thread.
+	if (EditorSettings::get_singleton() && !_is_loopback_host(host)) {
+		const String proxy_host = EDITOR_GET("network/http_proxy/host");
+		const int proxy_port = EDITOR_GET("network/http_proxy/port");
+		if (!proxy_host.is_empty()) {
+			client->set_http_proxy(proxy_host, proxy_port);
+			client->set_https_proxy(proxy_host, proxy_port);
+		}
+	}
+#endif
+
+	start_usec = OS::get_singleton()->get_ticks_usec();
+	active.set();
+	stage = STAGE_CONNECTING;
+	err = client->connect_to_host(host, port, use_tls ? TLSOptions::client() : Ref<TLSOptions>());
+	if (err != OK) {
+		_fail("Could not connect to " + host + ":" + itos(port) + ".");
+		return err;
+	}
+
+	if (threaded) {
+		thread.start(_thread_func, this);
+	}
+	return OK;
 }
 
-void AIHttpStream::poll() {}
+void AIHttpStream::poll() {
+	if (threaded) {
+		return;
+	}
+	// Several steps per poll so a request does not need one caller frame per state change.
+	for (int i = 0; i < 4; i++) {
+		if (!_step()) {
+			break;
+		}
+	}
+}
 
 void AIHttpStream::drain(LocalVector<AIHttpEvent> &r_events) {
 	MutexLock lock(mutex);
