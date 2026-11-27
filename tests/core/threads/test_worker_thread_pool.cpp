@@ -173,4 +173,111 @@ TEST_CASE("[WorkerThreadPool] Run a yielding daemon as the only hope for other t
 	CHECK_MESSAGE(all_needed_yield, "All legit tasks should have needed the daemon yielding to run.");
 }
 
+// A thread that holds a lock waits for a group task while every pool thread is blocked on that same lock: the group
+// can only finish if the waiting thread runs it itself. ShaderRD does this when it waits for the variants of a shader
+// version to compile while it holds the version's mutex, and resource loading tasks need that shader.
+
+struct GroupWaitData {
+	WorkerThreadPool *pool = nullptr;
+	Semaphore lock_released; // Stands in for the lock held by the thread that waits for the group.
+	SafeNumeric<uint32_t> blocked_count;
+	SafeNumeric<uint32_t> elements_done;
+	SafeFlag group_done;
+	uint32_t blocked_needed = 0;
+	bool group_high_priority = true;
+};
+
+static constexpr uint32_t GROUP_WAIT_ELEMENTS = 16;
+
+static void group_wait_blocked_task(void *p_userdata) {
+	GroupWaitData *data = (GroupWaitData *)p_userdata;
+	data->blocked_count.increment();
+	data->lock_released.wait();
+}
+
+static void group_wait_element(void *p_userdata, uint32_t p_index) {
+	((GroupWaitData *)p_userdata)->elements_done.increment();
+}
+
+static void group_wait_holder(void *p_userdata) {
+	GroupWaitData *data = (GroupWaitData *)p_userdata;
+	while (data->blocked_count.get() < data->blocked_needed) {
+		OS::get_singleton()->delay_usec(100);
+	}
+	// The other pool threads are all blocked now, so the group's task stays queued until someone runs it.
+	WorkerThreadPool::GroupID group_id = data->pool->add_native_group_task(group_wait_element, data, GROUP_WAIT_ELEMENTS, 1, data->group_high_priority);
+	data->pool->wait_for_group_task_completion(group_id);
+	data->group_done.set();
+	data->lock_released.post(data->blocked_needed);
+}
+
+static void group_wait_holder_thread(void *p_userdata) {
+	group_wait_holder(p_userdata);
+}
+
+static bool group_wait_finished_in_time(GroupWaitData &r_data) {
+	const uint64_t deadline = OS::get_singleton()->get_ticks_msec() + 5000;
+	while (!r_data.group_done.is_set() && OS::get_singleton()->get_ticks_msec() < deadline) {
+		OS::get_singleton()->delay_usec(1000);
+	}
+	bool finished = r_data.group_done.is_set();
+	if (!finished) {
+		// Deadlocked: free the blocked threads so the test can end (they then run the group).
+		r_data.lock_released.post(r_data.blocked_needed);
+	}
+	return finished;
+}
+
+TEST_CASE("[WorkerThreadPool] Waiting for a group task from outside the pool while every pool thread is blocked runs the group on the waiting thread") {
+	for (int high_priority = 0; high_priority < 2; high_priority++) {
+		// Arrange
+		WorkerThreadPool pool(false);
+		pool.init(2);
+		GroupWaitData data;
+		data.pool = &pool;
+		data.blocked_needed = 2;
+		data.group_high_priority = high_priority;
+		// One blocked task is low priority so the only low-priority slot is used and a low-priority group stays queued.
+		WorkerThreadPool::TaskID blocked_low = pool.add_native_task(group_wait_blocked_task, &data, false);
+		WorkerThreadPool::TaskID blocked_high = pool.add_native_task(group_wait_blocked_task, &data, true);
+
+		// Act
+		Thread holder;
+		holder.start(group_wait_holder_thread, &data);
+		bool finished = group_wait_finished_in_time(data);
+		holder.wait_to_finish();
+		pool.wait_for_task_completion(blocked_low);
+		pool.wait_for_task_completion(blocked_high);
+		pool.finish();
+
+		// Assert
+		CHECK_MESSAGE(finished, "The group should finish while every pool thread is blocked (high priority: ", high_priority, ").");
+		CHECK(data.elements_done.get() == GROUP_WAIT_ELEMENTS);
+	}
+}
+
+TEST_CASE("[WorkerThreadPool] Waiting for a group task from a pool thread while every other pool thread is blocked runs the group on the waiting thread") {
+	for (int high_priority = 0; high_priority < 2; high_priority++) {
+		// Arrange
+		WorkerThreadPool pool(false);
+		pool.init(2);
+		GroupWaitData data;
+		data.pool = &pool;
+		data.blocked_needed = 1;
+		data.group_high_priority = high_priority;
+		WorkerThreadPool::TaskID blocked_low = pool.add_native_task(group_wait_blocked_task, &data, false);
+
+		// Act
+		WorkerThreadPool::TaskID holder = pool.add_native_task(group_wait_holder, &data, true);
+		bool finished = group_wait_finished_in_time(data);
+		pool.wait_for_task_completion(holder);
+		pool.wait_for_task_completion(blocked_low);
+		pool.finish();
+
+		// Assert
+		CHECK_MESSAGE(finished, "The group should finish while every other pool thread is blocked (high priority: ", high_priority, ").");
+		CHECK(data.elements_done.get() == GROUP_WAIT_ELEMENTS);
+	}
+}
+
 } // namespace TestWorkerThreadPool
