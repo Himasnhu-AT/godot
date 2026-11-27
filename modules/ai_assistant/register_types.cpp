@@ -32,6 +32,7 @@
 
 #include "mcp/mcp_client.h"
 #include "mcp/mcp_stdio_bridge.h"
+#include "runtime/ai_game_bridge.h"
 #include "runtime/ai_verify_runner.h"
 
 #include "core/ai_ops_executor.h"
@@ -57,6 +58,9 @@ void initialize_ai_assistant_module(ModuleInitializationLevel p_level) {
 
 		tool_registry = memnew(AIToolRegistry);
 		ops_executor = memnew(AIOpsExecutor);
+
+		// Inside a game started from the editor (remote debugger active): answers the game_* tools.
+		AIGameBridge::initialize();
 	}
 #ifdef TOOLS_ENABLED
 	else if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
@@ -71,6 +75,7 @@ void uninitialize_ai_assistant_module(ModuleInitializationLevel p_level) {
 		AIVerifyRunner::shutdown();
 		// Stdio MCP servers stop in the background after their client closes; wait for the last ones.
 		MCPStdioTransport::finish_shutdowns();
+		AIGameBridge::finalize();
 		if (ops_executor) {
 			memdelete(ops_executor);
 			ops_executor = nullptr;

@@ -38,6 +38,7 @@
 #include "../mcp/mcp_client_manager.h"
 #include "../mcp/mcp_server.h"
 #include "ai_chat_dock.h"
+#include "ai_game_debugger_plugin.h"
 #include "tools/ai_editor_tools.h"
 
 #include "core/config/engine.h"
@@ -63,6 +64,7 @@ void AIAssistantPlugin::_notification(int p_what) {
 			if (mcp_clients) {
 				mcp_clients->poll();
 			}
+			ai_game_debugger_poll();
 		} break;
 
 		case EditorSettings::NOTIFICATION_EDITOR_SETTINGS_CHANGED: {
@@ -88,6 +90,7 @@ void AIAssistantPlugin::_start() {
 	started = true;
 	AIToolRegistry::get_singleton()->register_tool(memnew(AIEchoTool));
 	ai_register_editor_tools();
+	ai_game_debugger_start(this);
 	_apply_settings();
 	if (Engine::get_singleton()->is_recovery_mode_hint()) {
 		// Recovery mode runs no project or external code: no MCP server (external agents could run the
@@ -111,6 +114,7 @@ void AIAssistantPlugin::_stop() {
 	if (mcp_clients) {
 		mcp_clients->stop_all();
 	}
+	ai_game_debugger_stop(this);
 	ai_unregister_editor_tools();
 	if (AIToolRegistry::get_singleton()) {
 		AIToolRegistry::get_singleton()->unregister_tool("echo");

@@ -949,6 +949,8 @@ void AIChatDock::_on_approval_requested(uint64_t p_op_id, const Dictionary &p_in
 		risk_text = TTR("Deletes data.");
 	} else if (risk == "edit_undoable") {
 		risk_text = TTR("Edits the scene. This can be undone.");
+	} else if (risk == "runtime") {
+		risk_text = TTR("Acts on the running game only (input, live values). Nothing in the project changes.");
 	} else {
 		risk_text = TTR("Reads data only.");
 	}
@@ -975,7 +977,7 @@ void AIChatDock::_on_approval_requested(uint64_t p_op_id, const Dictionary &p_in
 	Label *risk_label = memnew(Label);
 	risk_label->set_text(risk_text);
 	risk_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	risk_label->add_theme_color_override(SceneStringName(font_color), get_theme_color(risk == "edit_undoable" || risk == "read" ? SNAME("font_readonly_color") : SNAME("warning_color"), EditorStringName(Editor)));
+	risk_label->add_theme_color_override(SceneStringName(font_color), get_theme_color(risk == "edit_undoable" || risk == "read" || risk == "runtime" ? SNAME("font_readonly_color") : SNAME("warning_color"), EditorStringName(Editor)));
 	vb->add_child(risk_label);
 
 	const Dictionary args = p_info.get("args", Dictionary());

@@ -103,6 +103,22 @@ TEST_CASE("[AI][Core] Approval policy asks for file writes in auto_undoable mode
 	CHECK(AIApprovalPolicy::decide(AIApprovalMode::AUTO_EXCEPT_DESTRUCTIVE, AIRisk::DESTRUCTIVE) == AIApprovalDecision::ASK);
 }
 
+TEST_CASE("[AI][Core] Runtime-only tools run automatically except in ask_always mode") {
+	// Arrange
+	const AIRisk risk = AIRisk::RUNTIME;
+
+	// Act
+	const AIApprovalDecision ask_always = AIApprovalPolicy::decide(AIApprovalMode::ASK_ALWAYS, risk);
+	const AIApprovalDecision auto_undoable = AIApprovalPolicy::decide(AIApprovalMode::AUTO_UNDOABLE, risk);
+	const AIApprovalDecision auto_except = AIApprovalPolicy::decide(AIApprovalMode::AUTO_EXCEPT_DESTRUCTIVE, risk);
+
+	// Assert
+	CHECK(ask_always == AIApprovalDecision::ASK);
+	CHECK(auto_undoable == AIApprovalDecision::ALLOW);
+	CHECK(auto_except == AIApprovalDecision::ALLOW);
+	CHECK(String(ai_risk_to_string(risk)) == "runtime");
+}
+
 TEST_CASE("[AI][Core] Tool needing approval is denied when no approval UI is connected") {
 	// Arrange: a tool that writes files needs approval in the default mode.
 	class WriteTool : public AITool {
