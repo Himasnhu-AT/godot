@@ -62,29 +62,123 @@ static String _mcp_tail(const String &p_text, int p_max_chars) {
 // Writes of at most PIPE_BUF bytes (512 on macOS) to a non-blocking pipe are atomic: all or nothing.
 static constexpr int MCP_PIPE_WRITE_CHUNK = 512;
 static constexpr uint64_t MCP_EXIT_CHECK_INTERVAL_USEC = 100000;
+// The I/O thread sleeps when the pipes are quiet, doubling the sleep up to the maximum; any data resets it.
+static constexpr uint64_t MCP_IDLE_SLEEP_MIN_USEC = 1000;
+static constexpr uint64_t MCP_IDLE_SLEEP_MAX_USEC = 20000;
+static constexpr uint64_t MCP_REAP_TIMEOUT_USEC = 1000000;
 
-MCPStdioTransport::MCPStdioTransport(const String &p_command, const Vector<String> &p_args, const Dictionary &p_env) {
-	command = p_command;
-	args = p_args;
-	env = p_env;
-}
+static const char *MCP_PROVIDER_KEY_VARS[] = {
+	"ANTHROPIC_API_KEY",
+	"OPENAI_API_KEY",
+	"GEMINI_API_KEY",
+	"GOOGLE_API_KEY",
+	"MOONSHOT_API_KEY",
+	"OPENROUTER_API_KEY",
+	"DEEPSEEK_API_KEY",
+	"AI_CUSTOM_API_KEY",
+};
 
-MCPStdioTransport::~MCPStdioTransport() {
-	close();
-}
+// What the I/O thread uses. Owned by the transport while it is open; after close() it sits in
+// mcp_closing_processes until its thread has stopped the server.
+struct MCPStdioProcess {
+	Ref<FileAccess> io;
+	Ref<FileAccess> err_pipe;
+	ProcessID pid = 0;
+	Thread thread;
+	SafeFlag stop_requested; // The process exited: read what is left, then end the thread.
+	SafeFlag shutdown_requested; // The transport closed: close stdin, stop the process, then end the thread.
+	SafeFlag finished;
 
-void MCPStdioTransport::_thread_func(void *p_userdata) {
-	MCPStdioTransport *self = static_cast<MCPStdioTransport *>(p_userdata);
-	while (!self->stop_requested.is_set()) {
-		if (!self->_pump()) {
-			OS::get_singleton()->delay_usec(2000);
+	Mutex mutex;
+	// Guarded by mutex.
+	List<CharString> outgoing;
+	int outgoing_offset = 0;
+	LocalVector<String> incoming_lines;
+	String log;
+	// I/O thread only.
+	LocalVector<uint8_t> line_buffer;
+	bool line_overflow = false;
+
+	static void thread_func(void *p_userdata);
+	bool pump(); // One round of writes and reads. Returns true if anything happened.
+	void drain_reads();
+	void stop_process();
+	void on_stdout_bytes(const uint8_t *p_data, int p_size);
+	void append_log_locked(const String &p_text);
+};
+
+// Closed servers that are still being stopped. Main thread only.
+static LocalVector<MCPStdioProcess *> mcp_closing_processes;
+
+static void _mcp_collect_closed_processes(bool p_wait) {
+	for (uint32_t i = 0; i < mcp_closing_processes.size();) {
+		MCPStdioProcess *p = mcp_closing_processes[i];
+		if (p_wait || p->finished.is_set()) {
+			p->thread.wait_to_finish();
+			memdelete(p);
+			mcp_closing_processes.remove_at_unordered(i);
+		} else {
+			i++;
 		}
 	}
-	// Whatever the process wrote before it exited.
-	self->_drain_reads();
+	if (mcp_closing_processes.is_empty()) {
+		mcp_closing_processes.reset();
+	}
 }
 
-bool MCPStdioTransport::_pump() {
+static bool _mcp_wait_for_exit(ProcessID p_pid, uint64_t p_timeout_usec) {
+	OS *os = OS::get_singleton();
+	const uint64_t start = os->get_ticks_usec();
+	while (os->is_process_running(p_pid)) {
+		if (os->get_ticks_usec() - start >= p_timeout_usec) {
+			return false;
+		}
+		os->delay_usec(10000);
+	}
+	return true;
+}
+
+void MCPStdioProcess::thread_func(void *p_userdata) {
+	MCPStdioProcess *self = static_cast<MCPStdioProcess *>(p_userdata);
+	uint64_t sleep_usec = MCP_IDLE_SLEEP_MIN_USEC;
+	while (!self->stop_requested.is_set() && !self->shutdown_requested.is_set()) {
+		if (self->pump()) {
+			sleep_usec = MCP_IDLE_SLEEP_MIN_USEC;
+			continue;
+		}
+		OS::get_singleton()->delay_usec(sleep_usec);
+		sleep_usec = MIN(sleep_usec * 2, MCP_IDLE_SLEEP_MAX_USEC);
+	}
+	if (self->shutdown_requested.is_set()) {
+		self->stop_process();
+	} else {
+		// Whatever the process wrote before it exited.
+		self->drain_reads();
+	}
+	self->finished.set();
+}
+
+void MCPStdioProcess::stop_process() {
+	// Closing the pipes gives the server EOF on stdin, which is how MCP asks a stdio server to exit.
+	io.unref();
+	err_pipe.unref();
+	if (_mcp_wait_for_exit(pid, MCPStdioTransport::EXIT_GRACE_USEC)) {
+		return;
+	}
+#ifdef UNIX_ENABLED
+	// The child called setsid(), so it leads its own process group: also stop what it spawned (npx -> node).
+	::kill(-(pid_t)pid, SIGTERM);
+	if (_mcp_wait_for_exit(pid, MCPStdioTransport::TERM_GRACE_USEC)) {
+		return;
+	}
+	::kill(-(pid_t)pid, SIGKILL);
+	_mcp_wait_for_exit(pid, MCP_REAP_TIMEOUT_USEC); // Reaps it.
+#else
+	OS::get_singleton()->kill(pid);
+#endif
+}
+
+bool MCPStdioProcess::pump() {
 	bool active = false;
 
 	uint8_t chunk[MCP_PIPE_WRITE_CHUNK];
@@ -121,7 +215,7 @@ bool MCPStdioTransport::_pump() {
 		if (got == 0 || got > sizeof(buf)) {
 			break;
 		}
-		_on_stdout_bytes(buf, (int)got);
+		on_stdout_bytes(buf, (int)got);
 		active = true;
 	}
 	for (int i = 0; i < 16; i++) {
@@ -136,30 +230,30 @@ bool MCPStdioTransport::_pump() {
 		String text;
 		text.append_utf8((const char *)buf, (int)got);
 		MutexLock lock(mutex);
-		_append_log_locked(text);
+		append_log_locked(text);
 		active = true;
 	}
 	return active;
 }
 
-void MCPStdioTransport::_drain_reads() {
+void MCPStdioProcess::drain_reads() {
 	for (int i = 0; i < 100; i++) {
-		if (!_pump()) {
+		if (!pump()) {
 			break;
 		}
 	}
 }
 
-void MCPStdioTransport::_on_stdout_bytes(const uint8_t *p_data, int p_size) {
+void MCPStdioProcess::on_stdout_bytes(const uint8_t *p_data, int p_size) {
 	for (int i = 0; i < p_size; i++) {
 		const uint8_t c = p_data[i];
 		if (c != '\n') {
-			if ((int)line_buffer.size() < MAX_LINE_BYTES) {
+			if ((int)line_buffer.size() < MCPStdioTransport::MAX_LINE_BYTES) {
 				line_buffer.push_back(c);
 			} else if (!line_overflow) {
 				line_overflow = true;
 				MutexLock lock(mutex);
-				_append_log_locked("[godot] Dropped a stdout line longer than 64 MiB.\n");
+				append_log_locked("[godot] Dropped a stdout line longer than 64 MiB.\n");
 			}
 			continue;
 		}
@@ -177,30 +271,47 @@ void MCPStdioTransport::_on_stdout_bytes(const uint8_t *p_data, int p_size) {
 	}
 }
 
-void MCPStdioTransport::_append_log_locked(const String &p_text) {
+void MCPStdioProcess::append_log_locked(const String &p_text) {
 	log += p_text;
-	if (log.length() > MAX_LOG_CHARS) {
-		log = log.substr(log.length() - MAX_LOG_CHARS);
+	if (log.length() > MCPStdioTransport::MAX_LOG_CHARS) {
+		log = log.substr(log.length() - MCPStdioTransport::MAX_LOG_CHARS);
 	}
+}
+
+MCPStdioTransport::MCPStdioTransport(const String &p_command, const Vector<String> &p_args, const Dictionary &p_env) {
+	command = p_command;
+	args = p_args;
+	env = p_env;
+}
+
+MCPStdioTransport::~MCPStdioTransport() {
+	close();
+}
+
+Vector<String> MCPStdioTransport::get_provider_key_vars() {
+	Vector<String> ret;
+	for (const char *name : MCP_PROVIDER_KEY_VARS) {
+		ret.push_back(name);
+	}
+	return ret;
+}
+
+void MCPStdioTransport::finish_shutdowns() {
+	_mcp_collect_closed_processes(true);
 }
 
 String MCPStdioTransport::get_log() const {
-	MutexLock lock(mutex);
-	return log;
+	if (!process) {
+		return final_log;
+	}
+	MutexLock lock(process->mutex);
+	return process->log;
 }
 
-Error MCPStdioTransport::open() {
-	ERR_FAIL_COND_V_MSG(process_started, ERR_ALREADY_IN_USE, "The MCP stdio transport is already open.");
+Error MCPStdioTransport::_spawn(Dictionary &r_info) {
 	OS *os = OS::get_singleton();
 
-	resolved_path = MCPClient::resolve_command(command);
-	if (resolved_path.is_empty()) {
-		error = vformat("Command not found: '%s'. Searched PATH and %s.", command, String(", ").join(MCPClient::get_command_search_dirs()));
-		return ERR_FILE_NOT_FOUND;
-	}
-
-	// execute_with_pipe() has no environment parameter: the child inherits ours. Set the requested variables,
-	// spawn, then restore the previous values. Main thread only.
+	// PATH: the command's directory, the configured (or editor) PATH, then common install locations.
 	Vector<String> path_dirs;
 	path_dirs.push_back(resolved_path.get_base_dir());
 #ifdef WINDOWS_ENABLED
@@ -220,12 +331,6 @@ Error MCPStdioTransport::open() {
 		}
 	}
 
-	struct SavedVar {
-		String name;
-		bool had = false;
-		String value;
-	};
-	LocalVector<SavedVar> saved;
 	Vector<String> names;
 	Vector<String> values;
 	names.push_back("PATH");
@@ -242,22 +347,70 @@ Error MCPStdioTransport::open() {
 		names.push_back(name);
 		values.push_back(kv.value);
 	}
-	for (int i = 0; i < names.size(); i++) {
+	// Provider keys the config does not set explicitly: the server must not inherit them.
+	Vector<String> removed;
+	for (const char *key : MCP_PROVIDER_KEY_VARS) {
+		if (!names.has(key) && os->has_environment(key)) {
+			removed.push_back(key);
+		}
+	}
+
+#ifdef UNIX_ENABLED
+	static const char *ENV_PATH = "/usr/bin/env";
+	if (FileAccess::exists(ENV_PATH)) {
+		// env -u KEY ... -- NAME=value ... command args...: env parses options up to "--", then every argument with
+		// a '=' as an assignment, then runs the first one without. So the command must not contain '='.
+		if (resolved_path.contains_char('=')) {
+			error = vformat("The command path '%s' can't contain '='.", resolved_path);
+			return ERR_INVALID_PARAMETER;
+		}
+		List<String> env_args;
+		for (const String &key : removed) {
+			env_args.push_back("-u");
+			env_args.push_back(key);
+		}
+		env_args.push_back("--");
+		for (int i = 0; i < names.size(); i++) {
+			env_args.push_back(names[i] + "=" + values[i]);
+		}
+		env_args.push_back(resolved_path);
+		for (const String &arg : args) {
+			env_args.push_back(arg);
+		}
+		r_info = os->execute_with_pipe(ENV_PATH, env_args, false);
+		return OK;
+	}
+#endif
+
+	// Fallback (Windows): execute_with_pipe() has no environment parameter and the child inherits ours. Set the
+	// variables, spawn, then restore the previous values. Main thread only.
+	struct SavedVar {
+		String name;
+		bool had = false;
+		String value;
+	};
+	LocalVector<SavedVar> saved;
+	for (int i = 0; i < names.size() + removed.size(); i++) {
+		const String name = i < names.size() ? names[i] : removed[i - names.size()];
 		SavedVar s;
-		s.name = names[i];
-		s.had = os->has_environment(names[i]);
+		s.name = name;
+		s.had = os->has_environment(name);
 		if (s.had) {
-			s.value = os->get_environment(names[i]);
+			s.value = os->get_environment(name);
 		}
 		saved.push_back(s);
-		os->set_environment(names[i], values[i]);
+		if (i < names.size()) {
+			os->set_environment(name, values[i]);
+		} else {
+			os->unset_environment(name);
+		}
 	}
 
 	List<String> arg_list;
 	for (const String &arg : args) {
 		arg_list.push_back(arg);
 	}
-	const Dictionary info = os->execute_with_pipe(resolved_path, arg_list, false);
+	r_info = os->execute_with_pipe(resolved_path, arg_list, false);
 
 	for (int i = (int)saved.size() - 1; i >= 0; i--) {
 		if (saved[i].had) {
@@ -266,121 +419,116 @@ Error MCPStdioTransport::open() {
 			os->unset_environment(saved[i].name);
 		}
 	}
+	return OK;
+}
 
+Error MCPStdioTransport::open() {
+	ERR_FAIL_COND_V_MSG(process != nullptr, ERR_ALREADY_IN_USE, "The MCP stdio transport is already open.");
+	_mcp_collect_closed_processes(false);
+	OS *os = OS::get_singleton();
+
+	resolved_path = MCPClient::resolve_command(command);
+	if (resolved_path.is_empty()) {
+		error = vformat("Command not found: '%s'. Searched PATH and %s.", command, String(", ").join(MCPClient::get_command_search_dirs()));
+		return ERR_FILE_NOT_FOUND;
+	}
+
+	Dictionary info;
+	const Error spawn_err = _spawn(info);
+	if (spawn_err != OK) {
+		return spawn_err;
+	}
 	if (info.is_empty() || !info.has("stdio") || !info.has("pid")) {
 		error = vformat("Could not start '%s'.", resolved_path);
 		return ERR_CANT_CREATE;
 	}
-	io = info["stdio"];
-	err_pipe = info["stderr"];
+	Ref<FileAccess> io = info["stdio"];
+	Ref<FileAccess> err_pipe = info["stderr"];
 	pid = info["pid"];
 	if (io.is_null() || err_pipe.is_null()) {
 		error = vformat("Could not open the pipes of '%s'.", resolved_path);
-		io.unref();
-		err_pipe.unref();
 		return ERR_CANT_CREATE;
 	}
-	process_started = true;
+	process = memnew(MCPStdioProcess);
+	process->io = io;
+	process->err_pipe = err_pipe;
+	process->pid = pid;
 	alive = true;
 	exit_code = 0;
+	final_log = String();
 	next_exit_check_usec = os->get_ticks_usec() + MCP_EXIT_CHECK_INTERVAL_USEC;
-	stop_requested.clear();
-	thread.start(_thread_func, this);
+	process->thread.start(MCPStdioProcess::thread_func, process);
 	return OK;
 }
 
-void MCPStdioTransport::_stop_thread() {
-	if (thread.is_started()) {
-		stop_requested.set();
-		thread.wait_to_finish();
-	}
-}
-
-void MCPStdioTransport::_end_process() {
-	if (!process_started) {
-		return;
-	}
-	process_started = false;
-	OS *os = OS::get_singleton();
-	// Closing the pipes gives the server EOF on stdin, which is how MCP asks a stdio server to exit.
-	io.unref();
-	err_pipe.unref();
-	const uint64_t start = os->get_ticks_usec();
-	bool running = os->is_process_running(pid);
-	while (running && os->get_ticks_usec() - start < 300000) {
-		os->delay_usec(10000);
-		running = os->is_process_running(pid);
-	}
-	if (!running) {
-		return;
-	}
-#ifdef UNIX_ENABLED
-	// The child called setsid(), so it leads its own process group: also stop what it spawned (npx -> node).
-	::kill(-(pid_t)pid, SIGTERM);
-	const uint64_t term_start = os->get_ticks_usec();
-	while (running && os->get_ticks_usec() - term_start < 300000) {
-		os->delay_usec(10000);
-		running = os->is_process_running(pid);
-	}
-	if (running) {
-		::kill(-(pid_t)pid, SIGKILL);
-	}
-#endif
-	if (running) {
-		os->kill(pid);
-	}
-}
-
 void MCPStdioTransport::close() {
-	_stop_thread();
-	_end_process();
 	alive = false;
-	MutexLock lock(mutex);
-	outgoing.clear();
-	outgoing_offset = 0;
+	if (!process) {
+		return;
+	}
+	{
+		MutexLock lock(process->mutex);
+		final_log = process->log;
+		process->outgoing.clear();
+	}
+	// The I/O thread closes stdin and stops the process; nothing here waits for it.
+	process->shutdown_requested.set();
+	mcp_closing_processes.push_back(process);
+	process = nullptr;
+	_mcp_collect_closed_processes(false);
 }
 
 void MCPStdioTransport::send(const Dictionary &p_message) {
-	if (!alive) {
+	if (!alive || !process) {
 		return;
 	}
 	const String text = JSON::stringify(p_message, "", false) + "\n";
-	MutexLock lock(mutex);
-	outgoing.push_back(text.utf8());
+	MutexLock lock(process->mutex);
+	process->outgoing.push_back(text.utf8());
 }
 
 void MCPStdioTransport::poll(LocalVector<Variant> &r_messages) {
+	if (!process) {
+		return;
+	}
 	OS *os = OS::get_singleton();
-	if (alive && process_started && os->get_ticks_usec() >= next_exit_check_usec) {
+	bool exited = false;
+	if (alive && os->get_ticks_usec() >= next_exit_check_usec) {
 		next_exit_check_usec = os->get_ticks_usec() + MCP_EXIT_CHECK_INTERVAL_USEC;
 		if (!os->is_process_running(pid)) {
-			_stop_thread(); // Reads what is left in the pipes first.
+			// The thread reads what is left in the pipes, then ends.
+			process->stop_requested.set();
+			process->thread.wait_to_finish();
 			exit_code = os->get_process_exit_code(pid);
-			process_started = false;
-			io.unref();
-			err_pipe.unref();
 			alive = false;
-			error = vformat("The server process exited (code %d).", exit_code);
-			const String tail = _mcp_tail(get_log(), 400);
-			if (!tail.is_empty()) {
-				error += " stderr: " + tail;
-			}
+			exited = true;
 		}
 	}
 
 	LocalVector<String> lines;
 	{
-		MutexLock lock(mutex);
-		lines = incoming_lines;
-		incoming_lines.clear();
+		MutexLock lock(process->mutex);
+		lines = process->incoming_lines;
+		process->incoming_lines.clear();
 	}
 	for (const String &line : lines) {
 		Variant v;
 		if (_mcp_parse_json(line, v) && (v.get_type() == Variant::DICTIONARY || v.get_type() == Variant::ARRAY)) {
 			r_messages.push_back(v);
 		} else {
-			MutexLock lock(mutex);
-			_append_log_locked("[stdout, not JSON-RPC] " + line.left(500) + "\n");
+			MutexLock lock(process->mutex);
+			process->append_log_locked("[stdout, not JSON-RPC] " + line.left(500) + "\n");
+		}
+	}
+
+	if (exited) {
+		final_log = get_log();
+		memdelete(process); // Closes the pipes.
+		process = nullptr;
+		error = vformat("The server process exited (code %d).", exit_code);
+		const String tail = _mcp_tail(final_log, 400);
+		if (!tail.is_empty()) {
+			error += " stderr: " + tail;
 		}
 	}
 }
@@ -832,7 +980,7 @@ void MCPClient::poll() {
 			return;
 		}
 		if (req.kind == REQUEST_TOOLS_LIST) {
-			tools_listing = false;
+			_tools_list_ended();
 			continue;
 		}
 		Dictionary cancel_params;
@@ -925,6 +1073,15 @@ void MCPClient::_refresh_tools() {
 	_request_tools(String());
 }
 
+// A tools/list ended (answered, failed or timed out): run the refresh that was asked for meanwhile.
+void MCPClient::_tools_list_ended() {
+	tools_listing = false;
+	if (tools_refresh_queued) {
+		tools_refresh_queued = false;
+		_refresh_tools();
+	}
+}
+
 void MCPClient::_complete(int64_t p_id, const PendingRequest &p_request, const Dictionary &p_response) {
 	const bool is_error = p_response.has("error");
 	String error_text;
@@ -977,10 +1134,12 @@ void MCPClient::_complete(int64_t p_id, const PendingRequest &p_request, const D
 
 		case REQUEST_TOOLS_LIST: {
 			if (is_error) {
-				tools_listing = false;
 				if (state == STATE_CONNECTING) {
+					tools_listing = false;
 					_fail("tools/list failed: " + error_text);
+					return;
 				}
+				_tools_list_ended();
 				return;
 			}
 			const Dictionary result = p_response.get("result", Dictionary());
@@ -996,7 +1155,6 @@ void MCPClient::_complete(int64_t p_id, const PendingRequest &p_request, const D
 				_request_tools(cursor);
 				return;
 			}
-			tools_listing = false;
 			tools = tools_accum;
 			tools_accum = Array();
 			tools_version++;
@@ -1004,10 +1162,7 @@ void MCPClient::_complete(int64_t p_id, const PendingRequest &p_request, const D
 				state = STATE_READY;
 				ready_since_usec = OS::get_singleton()->get_ticks_usec();
 			}
-			if (tools_refresh_queued) {
-				tools_refresh_queued = false;
-				_refresh_tools();
-			}
+			_tools_list_ended();
 		} break;
 
 		case REQUEST_TOOL_CALL: {

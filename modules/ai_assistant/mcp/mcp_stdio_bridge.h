@@ -34,14 +34,17 @@
 // reads newline-delimited JSON-RPC from stdin and forwards each message to a running editor's MCP server over HTTP,
 // writing every JSON-RPC message it gets back as one line on stdout.
 //
-// Target: GODOT_MCP_URL + GODOT_MCP_TOKEN when set, else the live editor instance whose project matches --path,
-// else the most recently started live instance (see AIInstanceRegistry).
+// Target: GODOT_MCP_URL + GODOT_MCP_TOKEN when set, else the live editor instance whose project matches --path (an
+// error when no editor has that project open). Only outside a project (no project.godot) does it use the most
+// recently started live instance (see AIInstanceRegistry).
 
 #include "core/os/main_loop.h"
 #include "core/os/mutex.h"
 #include "core/os/thread.h"
 #include "core/templates/list.h"
 #include "core/templates/safe_refcount.h"
+
+struct MCPBridgeInput;
 
 class MCPStdioBridge : public MainLoop {
 	GDCLASS(MCPStdioBridge, MainLoop);
@@ -74,12 +77,11 @@ private:
 	};
 
 	bool quit = false;
-	Thread reader_thread;
-	SafeFlag stdin_closed;
+	// Lines read from stdin. Shared with the reader thread, which frees it if it outlives the bridge.
+	MCPBridgeInput *input = nullptr;
+	Thread *reader_thread = nullptr;
 	SafeFlag exiting;
 
-	Mutex queue_mutex;
-	List<String> inbox; // Lines read from stdin, guarded by queue_mutex.
 	List<Worker *> workers; // Main thread only.
 
 	Mutex state_mutex; // Guards target, session and initialize replay data.
@@ -107,6 +109,9 @@ public:
 	// "http://host:port/path" (http only). Returns false when the URL can't be used.
 	static bool parse_url(const String &p_url, String &r_host, int &r_port, String &r_path);
 	static String get_no_editor_message();
+	static String get_no_editor_for_project_message(const String &p_project_path);
+	// The editor instance (see AIInstanceRegistry) for p_project_path; any live instance when the path is empty.
+	static bool find_editor_target(const String &p_project_path, Target &r_target, String &r_error);
 
 	virtual void initialize() override;
 	virtual bool process(double p_time) override;

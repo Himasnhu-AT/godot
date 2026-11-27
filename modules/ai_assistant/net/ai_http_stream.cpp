@@ -37,11 +37,18 @@
 #include "editor/settings/editor_settings.h"
 #endif
 
-// The worker thread drives a non-blocking HTTPClient and sleeps briefly when nothing happened. A blocking
-// HTTPClient would wait for a full read buffer on bodies without Content-Length (and could not be cancelled
-// promptly), which breaks streaming.
+// The worker thread drives a non-blocking HTTPClient and sleeps when nothing happened: 1 ms at first, doubling up to
+// 20 ms while the connection stays quiet, back to 1 ms as soon as an event arrives (so streamed tokens keep a low
+// latency). A blocking HTTPClient would wait for a full read buffer on bodies without Content-Length (and could not
+// be cancelled promptly), which breaks streaming.
 
 static const int MAX_READS_PER_STEP = 64;
+static constexpr uint64_t IDLE_SLEEP_MIN_USEC = 1000;
+static constexpr uint64_t IDLE_SLEEP_MAX_USEC = 20000;
+
+// Events pushed by the current thread. The worker compares it around a step to tell activity from idling (the
+// pending queue is not a reliable signal: drain() empties it from another thread).
+static thread_local uint64_t events_pushed_on_thread = 0;
 
 #ifdef TOOLS_ENABLED
 static bool _is_loopback_host(const String &p_host) {
@@ -51,25 +58,19 @@ static bool _is_loopback_host(const String &p_host) {
 
 void AIHttpStream::_thread_func(void *p_userdata) {
 	AIHttpStream *self = static_cast<AIHttpStream *>(p_userdata);
+	uint64_t sleep_usec = IDLE_SLEEP_MIN_USEC;
 	while (true) {
-		uint32_t before;
-		{
-			MutexLock lock(self->mutex);
-			before = self->pending.size();
-		}
+		const uint64_t before = events_pushed_on_thread;
 		if (!self->_step()) {
 			break;
 		}
-		// Sleep only when the step produced nothing, so bursts of data are read without delay. (A drain() in
-		// between only skips one sleep.)
-		bool idle;
-		{
-			MutexLock lock(self->mutex);
-			idle = self->pending.size() == before;
+		// Sleep only when the step produced nothing, so bursts of data are read without delay.
+		if (events_pushed_on_thread != before) {
+			sleep_usec = IDLE_SLEEP_MIN_USEC;
+			continue;
 		}
-		if (idle) {
-			OS::get_singleton()->delay_usec(2000);
-		}
+		OS::get_singleton()->delay_usec(sleep_usec);
+		sleep_usec = MIN(sleep_usec * 2, IDLE_SLEEP_MAX_USEC);
 	}
 }
 
@@ -193,6 +194,7 @@ bool AIHttpStream::_step() {
 }
 
 void AIHttpStream::_push(const AIHttpEvent &p_event) {
+	events_pushed_on_thread++;
 	MutexLock lock(mutex);
 	pending.push_back(p_event);
 }

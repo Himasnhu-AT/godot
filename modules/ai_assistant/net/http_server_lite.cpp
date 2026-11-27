@@ -127,13 +127,35 @@ void HTTPServerLite::set_timeouts(uint64_t p_idle_usec, uint64_t p_read_usec) {
 	read_timeout_usec = p_read_usec;
 }
 
+// Frees a slot by closing the connection that has waited longest without a request in progress.
+bool HTTPServerLite::_evict_oldest_idle() {
+	Connection *oldest = nullptr;
+	for (KeyValue<int, Connection> &E : connections) {
+		Connection &c = E.value;
+		if (c.state != STATE_READING || !c.in.is_empty() || !c.out.is_empty()) {
+			continue;
+		}
+		if (!oldest || c.last_activity_usec < oldest->last_activity_usec || (c.last_activity_usec == oldest->last_activity_usec && c.id < oldest->id)) {
+			oldest = &c;
+		}
+	}
+	if (!oldest) {
+		return false;
+	}
+	const int id = oldest->id;
+	oldest->peer->disconnect_from_host();
+	connections.erase(id);
+	closed_connections.push_back(id);
+	return true;
+}
+
 void HTTPServerLite::_accept_connections() {
 	while (server->is_connection_available()) {
 		Ref<StreamPeerTCP> peer = server->take_connection();
 		if (peer.is_null()) {
 			break;
 		}
-		if (connections.size() >= MAX_CONNECTIONS) {
+		if (connections.size() >= MAX_CONNECTIONS && !_evict_oldest_idle()) {
 			const CharString busy = String("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").utf8();
 			int sent = 0;
 			peer->put_partial_data((const uint8_t *)busy.get_data(), busy.length(), sent);
@@ -308,6 +330,7 @@ void HTTPServerLite::_try_parse(Connection &p_conn) {
 	}
 	p_conn.in.resize(remaining);
 	p_conn.sent_continue = false;
+	p_conn.request_start_usec = 0;
 
 	const String connection = req.get_header("connection").to_lower();
 	p_conn.http10 = req.version == "HTTP/1.0";
@@ -357,14 +380,21 @@ bool HTTPServerLite::_poll_connection(Connection &p_conn, uint64_t p_now) {
 	}
 
 	if (p_conn.state == STATE_READING) {
-		const uint64_t idle = p_now - p_conn.last_activity_usec;
-		if (p_conn.in.is_empty() && idle > idle_timeout_usec) {
-			return false;
-		}
-		if (!p_conn.in.is_empty() && idle > read_timeout_usec) {
-			_fail(p_conn, 408, "Request timed out.");
-			_flush(p_conn);
-			return false;
+		if (p_conn.in.is_empty()) {
+			p_conn.request_start_usec = 0;
+			if (p_now - p_conn.last_activity_usec > idle_timeout_usec) {
+				return false;
+			}
+		} else {
+			// The deadline runs from the first byte of the request, so trickling bytes can't hold the slot.
+			if (p_conn.request_start_usec == 0) {
+				p_conn.request_start_usec = p_now;
+			}
+			if (p_now - p_conn.request_start_usec > read_timeout_usec) {
+				_fail(p_conn, 408, "Request timed out.");
+				_flush(p_conn);
+				return false;
+			}
 		}
 	}
 	return true;

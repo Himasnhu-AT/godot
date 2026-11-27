@@ -3,11 +3,14 @@
 
 Tools are listed on two pages. After notifications/initialized it sends the client a "ping" request; the
 "ping_status" tool reports whether the client answered it. The "exit" tool makes the process exit, to test
-crash detection.
+crash detection. Two unlisted tools help process tests: "get_env" returns an environment variable ("<unset>" when
+missing) and "get_pid" returns the process id. With --ignore-eof the process keeps running after stdin closes.
 """
 
 import json
+import os
 import sys
+import time
 
 SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"]
 
@@ -101,6 +104,10 @@ def main():
                 text_result(request_id, json.dumps(total), structured={"sum": total})
             elif name == "exit":
                 sys.exit(3)
+            elif name == "get_env":
+                text_result(request_id, os.environ.get(str(args.get("name", "")), "<unset>"))
+            elif name == "get_pid":
+                text_result(request_id, str(os.getpid()))
             else:
                 text_result(request_id, "Unknown tool: " + str(name), is_error=True)
         elif request_id is not None:
@@ -109,3 +116,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    if "--ignore-eof" in sys.argv[1:]:
+        while True:
+            time.sleep(1)

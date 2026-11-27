@@ -279,6 +279,53 @@ TEST_CASE("[AI][MCPClient] Tools list_changed notification refreshes the tools")
 	CHECK(client->get_state() == MCPClient::STATE_READY);
 }
 
+TEST_CASE("[AI][MCPClient] Refresh queued during a failed tools/list runs after the failure") {
+	// Arrange
+	FakeWire wire;
+	Ref<MCPClient> client = make_ready_client(wire);
+	wire.push("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
+	client->poll();
+	const Dictionary first_list = wire.last_sent();
+	wire.push("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}"); // Arrives while listing.
+	client->poll();
+	const int sent_before = wire.sent.size();
+
+	// Act
+	wire.push(vformat("{\"jsonrpc\":\"2.0\",\"id\":%d,\"error\":{\"code\":-32603,\"message\":\"busy\"}}", int64_t(first_list["id"])));
+	client->poll();
+
+	// Assert
+	CHECK(String(first_list["method"]) == "tools/list");
+	REQUIRE(wire.sent.size() == sent_before + 1);
+	const Dictionary retry = wire.last_sent();
+	CHECK(String(retry["method"]) == "tools/list");
+	CHECK(int64_t(retry["id"]) != int64_t(first_list["id"]));
+	CHECK(client->get_state() == MCPClient::STATE_READY);
+}
+
+TEST_CASE("[AI][MCPClient] Refresh queued during a timed-out tools/list runs after the timeout") {
+	// Arrange
+	FakeWire wire;
+	Ref<MCPClient> client = make_ready_client(wire);
+	client->set_timeouts(1, 60000);
+	wire.push("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
+	client->poll();
+	const Dictionary first_list = wire.last_sent();
+	wire.push("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}");
+	client->poll();
+	const int sent_before = wire.sent.size();
+
+	// Act
+	OS::get_singleton()->delay_usec(5000);
+	client->poll();
+
+	// Assert
+	CHECK(String(first_list["method"]) == "tools/list");
+	REQUIRE(wire.sent.size() == sent_before + 1);
+	CHECK(String(wire.last_sent()["method"]) == "tools/list");
+	CHECK(client->get_state() == MCPClient::STATE_READY);
+}
+
 TEST_CASE("[AI][MCPClient] Tool call past its timeout completes with an error and sends a cancellation") {
 	// Arrange
 	FakeWire wire;
@@ -671,6 +718,7 @@ TEST_CASE("[AI][MCPClient] Stdio server lists paged tools, answers calls and pin
 	const bool pinged = poll_until(client.ptr(), [&]() { return ping.calls == 1; });
 	const String log = client->get_log();
 	client->disconnect_from_server();
+	MCPStdioTransport::finish_shutdowns();
 
 	// Assert
 	REQUIRE(err == OK);
@@ -798,6 +846,107 @@ TEST_CASE("[AI][MCPClientManager] Crashed stdio server is reconnected and its to
 	CHECK(first_client->get_error().contains("exited"));
 
 	memdelete(manager);
+}
+
+// Calls one tool on a ready client and returns its text ("" when it did not answer in time).
+static String call_tool_text(MCPClient *p_client, const String &p_tool, const Dictionary &p_args) {
+	ResultCollector collector;
+	p_client->call_tool(p_tool, p_args, callable_mp(&collector, &ResultCollector::on_done));
+	poll_until(p_client, [&]() { return collector.calls > 0; });
+	return collector.calls > 0 ? String(collector.last["text"]) : String();
+}
+
+TEST_CASE("[AI][MCPClient] Stdio server gets its configured env but not the editor's provider keys") {
+	const String python = MCPClient::resolve_command("python3");
+	const String script = fixture_server_path();
+	if (python.is_empty() || script.is_empty()) {
+		MESSAGE("Skipping: python3 or the fake MCP server fixture is not available.");
+		return;
+	}
+
+	// Arrange
+	OS *os = OS::get_singleton();
+	const String inherited_key = "DEEPSEEK_API_KEY"; // Not in the server config: must not reach the server.
+	const String configured_key = "GEMINI_API_KEY"; // Listed in the server config: passed with that value.
+	const bool had_inherited = os->has_environment(inherited_key);
+	const String saved_inherited = had_inherited ? os->get_environment(inherited_key) : String();
+	const bool had_configured = os->has_environment(configured_key);
+	const String saved_configured = had_configured ? os->get_environment(configured_key) : String();
+	os->set_environment(inherited_key, "editor-dummy-key");
+	os->set_environment(configured_key, "editor-dummy-key");
+	Dictionary env;
+	env["FAKE_MCP_CONFIGURED"] = "from-config";
+	env[configured_key] = "configured-dummy-key";
+	Vector<String> args;
+	args.push_back(script);
+	Ref<MCPClient> client;
+	client.instantiate();
+	client->set_transport(memnew(MCPStdioTransport("python3", args, env)));
+
+	// Act
+	client->connect_to_server();
+	const bool ready = poll_until(client.ptr(), [&]() { return client->get_state() == MCPClient::STATE_READY || client->get_state() == MCPClient::STATE_ERROR; });
+	Dictionary ask;
+	ask["name"] = "FAKE_MCP_CONFIGURED";
+	const String seen_configured_var = call_tool_text(client.ptr(), "get_env", ask);
+	ask["name"] = inherited_key;
+	const String seen_inherited_key = call_tool_text(client.ptr(), "get_env", ask);
+	ask["name"] = configured_key;
+	const String seen_configured_key = call_tool_text(client.ptr(), "get_env", ask);
+	const bool editor_env_untouched = !os->has_environment("FAKE_MCP_CONFIGURED") && os->get_environment(configured_key) == "editor-dummy-key";
+	client->disconnect_from_server();
+	MCPStdioTransport::finish_shutdowns();
+	if (had_inherited) {
+		os->set_environment(inherited_key, saved_inherited);
+	} else {
+		os->unset_environment(inherited_key);
+	}
+	if (had_configured) {
+		os->set_environment(configured_key, saved_configured);
+	} else {
+		os->unset_environment(configured_key);
+	}
+
+	// Assert
+	REQUIRE(ready);
+	CHECK(seen_configured_var == "from-config");
+	CHECK(seen_inherited_key == "<unset>");
+	CHECK(seen_configured_key == "configured-dummy-key");
+	CHECK(editor_env_untouched);
+}
+
+TEST_CASE("[AI][MCPClientManager] Stop all returns at once when a stdio server ignores stdin EOF") {
+	const String python = MCPClient::resolve_command("python3");
+	const String script = fixture_server_path();
+	if (python.is_empty() || script.is_empty()) {
+		MESSAGE("Skipping: python3 or the fake MCP server fixture is not available.");
+		return;
+	}
+
+	// Arrange
+	MCPClientManager *manager = memnew(MCPClientManager);
+	manager->apply_config("{\"mcpServers\": {\"stubborn\": {\"command\": \"python3\", \"args\": [" + JSON::stringify(script) + ", \"--ignore-eof\"]}}}");
+	const uint64_t ready_deadline = OS::get_singleton()->get_ticks_msec() + 10000;
+	while (String(status_of(manager, "stubborn")["state"]) != "ready" && OS::get_singleton()->get_ticks_msec() < ready_deadline) {
+		manager->poll();
+		OS::get_singleton()->delay_usec(2000);
+	}
+	const Ref<MCPClient> client = manager->get_client("stubborn");
+	REQUIRE(client.is_valid());
+	const int pid = call_tool_text(client.ptr(), "get_pid", Dictionary()).to_int();
+	REQUIRE(pid > 0);
+
+	// Act
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	manager->stop_all();
+	const uint64_t stop_usec = OS::get_singleton()->get_ticks_usec() - start;
+	MCPStdioTransport::finish_shutdowns();
+	const bool still_running = OS::get_singleton()->is_process_running(pid);
+	memdelete(manager);
+
+	// Assert
+	CHECK_MESSAGE(stop_usec < 50000, vformat("stop_all() took %d ms", int(stop_usec / 1000)));
+	CHECK_FALSE(still_running);
 }
 
 // ---------------------------------------------------------------------------------------------------------
