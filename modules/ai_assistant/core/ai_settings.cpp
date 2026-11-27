@@ -64,7 +64,19 @@ const AIProviderPreset *ai_find_provider_preset(const String &p_id) {
 	return nullptr;
 }
 
+static String data_dir_override;
+
+void ai_set_data_dir_override(const String &p_dir) {
+	data_dir_override = p_dir;
+}
+
 String ai_get_data_dir() {
+	if (!data_dir_override.is_empty()) {
+		if (!DirAccess::exists(data_dir_override)) {
+			DirAccess::make_dir_recursive_absolute(data_dir_override);
+		}
+		return data_dir_override;
+	}
 	String base;
 #ifdef TOOLS_ENABLED
 	if (EditorPaths::get_singleton()) {

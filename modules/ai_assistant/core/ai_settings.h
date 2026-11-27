@@ -71,6 +71,8 @@ const AIProviderPreset *ai_find_provider_preset(const String &p_id);
 // Module data directory (credentials, conversations, instance registry). Works in the editor and in
 // headless/bridge mode. Created on demand.
 String ai_get_data_dir();
+// Tests only: redirect ai_get_data_dir() to a temporary directory. Empty restores the default.
+void ai_set_data_dir_override(const String &p_dir);
 
 #ifdef TOOLS_ENABLED
 // Registers every "ai_assistant/*" editor setting with its default and hint. Called by the plugin.

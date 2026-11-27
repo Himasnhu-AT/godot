@@ -137,7 +137,7 @@ struct AIStreamEvent {
 		TOOL_USE_DELTA, // index, text (partial JSON, informational)
 		TOOL_USE_STOP, // index, tool_id, tool_name, tool_input (complete, parsed)
 		USAGE, // usage { input_tokens, output_tokens, ... }
-		MESSAGE_STOP, // stop_reason ("end_turn" | "tool_use" | "max_tokens" | "stop" | ...), message (final assistant message)
+		MESSAGE_STOP, // stop_reason ("end_turn" | "tool_use" | "max_tokens" | ...), message: the complete assistant AIMessage::to_dict()
 		ERROR, // text, http_status
 	};
 
@@ -149,6 +149,7 @@ struct AIStreamEvent {
 	Dictionary tool_input;
 	String stop_reason;
 	Dictionary usage;
+	Dictionary message; // MESSAGE_STOP only: AIMessage::to_dict() of the whole assistant turn (text, tool_use, thinking).
 	Dictionary opaque;
 	int http_status = 0;
 };
