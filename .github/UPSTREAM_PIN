@@ -1,5 +1,5 @@
 # Upstream commit this fork is based on. Updated by .github/workflows/fork_upstream_sync.yml.
 repository=https://github.com/godotengine/godot
 branch=master
-commit=7c97c297793ce4711679491d34693a5719a79ebe
-date=2026-11-27
+commit=83b4640d39f92f31af215bef3cf850d5cbf4a364
+date=2026-12-07
